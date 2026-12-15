@@ -180,8 +180,8 @@ const T = {
   composeTitle:"Dot에게 무엇을 맡길까요?", composeLead:"작업을 나눠 적으면 Dot이 최대 6개까지 동시에 처리합니다.",
   setupTitle:"Dot이 아직 작업을 받고 있지 않습니다", setupLead:"아래 문장을 ChatGPT의 Dot 대화창에 붙여넣으세요. 먼저 보낸 작업은 Dot이 연결될 때까지 대기합니다.",
   copy:"문장 복사", copied:"복사했습니다", addLane:"+ 동시에 할 작업 추가", send:"Dot에게 보내기", sendHint:"Ctrl + Enter로 보내기", lane:"작업", remove:"빼기",
-  prompt:"할 일", promptPh:"예: 이 CSV를 분석해서 이상한 값을 찾고 표로 정리해줘", name:"이름 (선택)", effort:"생각하는 정도", env:"작업 환경", model:"모델", files:"첨부 파일 (선택)",
-  low:"가볍게", medium:"보통", high:"깊게", xhigh:"아주 깊게", auto:"Dot이 선택", local:"로컬", cloud_computer:"클라우드 컴퓨터", cloud_browser:"클라우드 브라우저", pure_reasoning:"추론만",
+  prompt:"할 일", promptPh:"예: 이 CSV를 분석해서 이상한 값을 찾고 표로 정리해줘", name:"이름 (선택)", effort:"추론 정도", env:"작업 환경", model:"모델", files:"첨부 파일 (선택)",
+  low:"Light", medium:"Medium", high:"High", xhigh:"Extra High", max:"Max", ultra:"Ultra", otherModel:"직접 입력…", modelPh:"모델 ID", auto:"Dot이 선택", local:"연결된 내 컴퓨터", cloud_computer:"클라우드 컴퓨터", cloud_browser:"클라우드 브라우저", pure_reasoning:"추론만",
   queued:"대기 중", running:"진행 중", waiting_followup:"답변 필요", completed:"완료", cancelled:"취소됨", timed_out:"응답 없음",
   on:"Dot이 작업을 기다리는 중", seen:"Dot 연결됨", off:"Dot 연결 안 됨", down:"서버에 연결할 수 없음", batch:n=>`동시에 보낸 작업 ${n}개`,
   emptyAll:"보낸 작업이 없습니다. 첫 작업을 보내보세요.", emptyFilter:"여기에 해당하는 작업이 없습니다.",
@@ -189,7 +189,7 @@ const T = {
   fileFrom:"Dot이 만든 파일", fileTo:"첨부한 파일", download:"내려받기", cancel:"작업 취소", cancelAsk:"이 작업을 취소할까요? Dot에게도 중단하라고 전달됩니다.",
   replyAsk:"Dot의 질문에 답하기", replyAdd:"Dot에게 추가로 요청하기", reply:"보내기", sent:"Dot에게 보냈습니다", fail:"처리하지 못했습니다: ", dark:"어두운 화면", light:"밝은 화면", langLabel:"언어", filterLabel:"작업 걸러 보기", listLabel:"작업 목록",
   starter:`dot-nexus-mcp 연결을 get_current_user로 확인하고, channel="default"로 poll_tasks(wait_seconds=25)를 반복 호출해 작업을 받아줘.
-- new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해.
+- new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.
 - attached_files가 있으면 download_attached_file로 읽고, 진행 상황은 report_progress로 보고해.
 - 확인할 것이 있으면 ask_followup으로 묻고, 답은 poll_tasks의 control_events로 받아.
 - 결과 파일은 upload_artifact, 최종 답변은 reply_to_app으로 보내줘.` },
@@ -198,7 +198,7 @@ const T = {
   setupTitle:"Dot is not picking up tasks yet", setupLead:"Paste this into your Dot chat in ChatGPT. Tasks you send now wait until Dot connects.",
   copy:"Copy text", copied:"Copied", addLane:"+ Add a parallel task", send:"Send to Dot", sendHint:"Ctrl + Enter to send", lane:"Task", remove:"Remove",
   prompt:"What to do", promptPh:"e.g. Analyze this CSV, find odd values and list them in a table", name:"Name (optional)", effort:"Thinking effort", env:"Environment", model:"Model", files:"Attachments (optional)",
-  low:"Light", medium:"Normal", high:"Deep", xhigh:"Very deep", auto:"Let Dot choose", local:"Local", cloud_computer:"Cloud computer", cloud_browser:"Cloud browser", pure_reasoning:"Reasoning only",
+  low:"Light", medium:"Medium", high:"High", xhigh:"Extra High", max:"Max", ultra:"Ultra", otherModel:"Other model…", modelPh:"Model ID", auto:"Let Dot choose", local:"My connected computer", cloud_computer:"Cloud computer", cloud_browser:"Cloud browser", pure_reasoning:"Reasoning only",
   queued:"Queued", running:"Running", waiting_followup:"Needs answer", completed:"Done", cancelled:"Cancelled", timed_out:"No response",
   on:"Dot is waiting for tasks", seen:"Dot is connected", off:"Dot is not connected", down:"Cannot reach the server", batch:n=>`${n} tasks sent together`,
   emptyAll:"No tasks yet. Send your first one.", emptyFilter:"No tasks match this filter.",
@@ -206,7 +206,7 @@ const T = {
   fileFrom:"File from Dot", fileTo:"Attached file", download:"Download", cancel:"Cancel task", cancelAsk:"Cancel this task? Dot will be told to stop.",
   replyAsk:"Answer Dot's question", replyAdd:"Add a request for Dot", reply:"Send", sent:"Sent to Dot", fail:"That did not work: ", dark:"Dark mode", light:"Light mode", langLabel:"Language", filterLabel:"Filter tasks", listLabel:"Tasks",
   starter:`Check the dot-nexus-mcp connection with get_current_user, then keep calling poll_tasks(channel="default", wait_seconds=25) to receive tasks.
-- When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment.
+- When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 - Read attached_files with download_attached_file and report progress with report_progress.
 - If something is unclear, use ask_followup; the answer arrives in control_events from poll_tasks.
 - Return files with upload_artifact and always finish with reply_to_app.` },
@@ -215,7 +215,7 @@ const T = {
   setupTitle:"Dot 还没有开始接收任务", setupLead:"请把下面这段话粘贴到 ChatGPT 的 Dot 对话中。现在发送的任务会排队，直到 Dot 连接。",
   copy:"复制文字", copied:"已复制", addLane:"+ 添加并行任务", send:"发送给 Dot", sendHint:"Ctrl + Enter 发送", lane:"任务", remove:"移除",
   prompt:"任务内容", promptPh:"例如：分析这个 CSV，找出异常值并整理成表格", name:"名称（可选）", effort:"思考强度", env:"运行环境", model:"模型", files:"附件（可选）",
-  low:"轻度", medium:"标准", high:"深入", xhigh:"非常深入", auto:"由 Dot 选择", local:"本地", cloud_computer:"云电脑", cloud_browser:"云端浏览器", pure_reasoning:"仅推理",
+  low:"Light", medium:"Medium", high:"High", xhigh:"Extra High", max:"Max", ultra:"Ultra", otherModel:"其他模型…", modelPh:"模型 ID", auto:"由 Dot 选择", local:"已连接的我的电脑", cloud_computer:"云电脑", cloud_browser:"云端浏览器", pure_reasoning:"仅推理",
   queued:"排队中", running:"进行中", waiting_followup:"等待回答", completed:"已完成", cancelled:"已取消", timed_out:"无响应",
   on:"Dot 正在等待任务", seen:"Dot 已连接", off:"Dot 未连接", down:"无法连接服务器", batch:n=>`同时发送的 ${n} 个任务`,
   emptyAll:"还没有任务，发送第一个吧。", emptyFilter:"没有符合条件的任务。",
@@ -223,11 +223,13 @@ const T = {
   fileFrom:"Dot 生成的文件", fileTo:"已附加的文件", download:"下载", cancel:"取消任务", cancelAsk:"要取消这个任务吗？Dot 也会收到停止通知。",
   replyAsk:"回答 Dot 的提问", replyAdd:"向 Dot 补充要求", reply:"发送", sent:"已发送给 Dot", fail:"操作失败：", dark:"深色模式", light:"浅色模式", langLabel:"语言", filterLabel:"筛选任务", listLabel:"任务列表",
   starter:`请先用 get_current_user 确认 dot-nexus-mcp 连接，然后循环调用 poll_tasks(channel="default", wait_seconds=25) 接收任务。
-- 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。
+- 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
 - 有 attached_files 时用 download_attached_file 读取，用 report_progress 汇报进度。
 - 需要确认时用 ask_followup 提问，回答会通过 poll_tasks 的 control_events 返回。
 - 结果文件用 upload_artifact 上传，最终回答用 reply_to_app 返回。` }
 };
+/* Suggestions only: any model id can be typed, so new models work without an update. */
+const MODELS = { "gpt-6.3-astra": "GPT-6.3 Astra", "gpt-6.2-astra": "GPT-6.2 Astra", "gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.1-terra": "GPT-6.1 Terra", "gpt-6-luna": "GPT-6 Luna" };
 const ICON = { queued:"○", running:"▶", waiting_followup:"?", completed:"✓", cancelled:"–", timed_out:"!" };
 const OPEN = ["queued", "running", "waiting_followup"];
 const $ = id => document.getElementById(id);
@@ -281,11 +283,16 @@ function addLane() {
     const s = el("select"); opts.forEach(o => { const x = el("option", "", t(o)); x.value = o; x.dataset.t = o; s.append(x); }); s.value = value; return s;
   };
   const prompt = el("textarea"); prompt.rows = 4; prompt.required = true; prompt.placeholder = t("promptPh");
-  const model = el("input"); model.value = "auto";
+  const model = select(["auto"], "auto"), custom = el("input"), modelBox = el("div");
+  Object.entries(MODELS).forEach(([id, name]) => { const o = el("option", "", name); o.value = id; model.append(o); });
+  const other = el("option", "", t("otherModel")); other.value = "other"; other.dataset.t = "otherModel"; model.append(other);
+  custom.name = "customModel"; custom.hidden = true; custom.style.marginTop = "8px"; custom.placeholder = t("modelPh"); custom.setAttribute("aria-label", t("modelPh"));
+  model.onchange = () => { custom.hidden = !(custom.required = model.value === "other"); if (custom.required) custom.focus(); };
+  modelBox.append(field("model", model, "model"), custom);
   const files = el("input"); files.type = "file"; files.multiple = true;
   const options = el("div", "options");
-  options.append(field("name", el("input"), "lane"), field("effort", select(["low", "medium", "high", "xhigh"], "medium"), "effort"),
-    field("env", select(["auto", "local", "cloud_computer", "cloud_browser", "pure_reasoning"], "auto"), "env"), field("model", model, "model"));
+  options.append(field("name", el("input"), "lane"), field("effort", select(["auto", "low", "medium", "high", "xhigh", "max", "ultra"], "auto"), "effort"),
+    field("env", select(["auto", "local", "cloud_computer", "cloud_browser", "pure_reasoning"], "auto"), "env"), modelBox);
   const fileField = field("files", files, "files"); fileField.className = "files";
   box.append(head, field("prompt", prompt, "prompt"), options, fileField);
   $("lanes").append(box); numberLanes(); return prompt;
@@ -302,7 +309,7 @@ $("form").onsubmit = async e => {
   await attempt(async () => {
     const specs = await Promise.all([...$("lanes").children].map(async b => {
       const v = n => b.querySelector(`[name=${n}]`);
-      return { prompt: v("prompt").value, lane_id: v("lane").value.trim() || null, model: v("model").value.trim() || "auto",
+      return { prompt: v("prompt").value, lane_id: v("lane").value.trim() || null, model: v("model").value === "other" ? v("customModel").value.trim() || "auto" : v("model").value,
         reasoning_effort: v("effort").value, environment: v("env").value,
         files: await Promise.all([...v("files").files].map(async f => ({ filename: f.name, content_b64: await toB64(f) }))) };
     }));
@@ -342,7 +349,7 @@ async function renderDetail() {
   const id = current, d = await api("/api/tasks/" + id); if (id !== current) return;
   const key = JSON.stringify([lang, d]); if (key === detailKey) return; detailKey = key;
   $("d-title").textContent = laneOf(d) || titleOf(d); $("d-tag").replaceChildren(tag(d.status));
-  $("d-meta").textContent = [`${t("effort")}: ${t(d.reasoning_effort) || d.reasoning_effort}`, `${t("env")}: ${t(d.environment) || d.environment}`, `${t("model")}: ${d.model === "auto" ? t("auto") : d.model}`].join(" · ");
+  $("d-meta").textContent = [`${t("effort")}: ${t(d.reasoning_effort) || d.reasoning_effort}`, `${t("env")}: ${t(d.environment) || d.environment}`, `${t("model")}: ${d.model === "auto" ? t("auto") : MODELS[d.model] || d.model}`].join(" · ");
   $("cancel").hidden = $("reply").hidden = !OPEN.includes(d.status);
   $("reply-label").textContent = t(d.status === "waiting_followup" ? "replyAsk" : "replyAdd"); $("reply").dataset.mode = d.status === "waiting_followup" ? "answer" : "supplement";
   const rows = [[d.created_at, message("me", t("me"), d.created_at, d.prompt)]];
@@ -401,6 +408,7 @@ function setLang(l) {
   lang = l; saved.set("nexus.lang", l); document.documentElement.lang = l; $("lang").value = l;
   document.querySelectorAll("[data-t]").forEach(n => n.textContent = t(n.dataset.t));
   document.querySelectorAll("[name=prompt]").forEach(n => n.placeholder = t("promptPh"));
+  document.querySelectorAll("[name=customModel]").forEach(n => { n.placeholder = t("modelPh"); n.setAttribute("aria-label", t("modelPh")); });
   $("starter").textContent = t("starter"); $("lang").setAttribute("aria-label", t("langLabel")); $("filter").setAttribute("aria-label", t("filterLabel")); $("list").setAttribute("aria-label", t("listLabel"));
   numberLanes(); setTheme(document.documentElement.dataset.theme); renderList(); renderStatus(); attempt(renderDetail);
 }

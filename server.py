@@ -436,7 +436,7 @@ class TaskSpec(BaseModel):
     lane_id: str | None = None
     channel: str = "default"
     model: str = "auto"
-    reasoning_effort: str = Field(default="medium", pattern="^(low|medium|high|xhigh)$")
+    reasoning_effort: str = Field(default="auto", pattern="^(auto|low|medium|high|xhigh|max|ultra)$")
     environment: str = Field(default="auto", pattern="^(auto|local|cloud_computer|cloud_browser|pure_reasoning)$")
     files: list[FileAttachment] = Field(default_factory=list)
 

@@ -28,6 +28,10 @@ def _encode_files(file_paths: list[str] | None) -> list[dict[str, str]]:
 async def dispatch_tasks(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     """
     Dispatch 1 to 6 parallel tasks to ChatGPT Dot native subagents via OpenAI Secure MCP Tunnel.
+    Each task needs "prompt" and may set "lane_id", "channel", "file_paths", "model" (a model id or "auto"),
+    "reasoning_effort" (auto, low, medium, high, xhigh, max, ultra) and
+    "environment" (auto, local, cloud_computer, cloud_browser, pure_reasoning).
+    Model and effort are requests: Dot applies them when the account supports them.
     Returns batch_id and created task_ids.
     """
     if not (1 <= len(tasks) <= 6):
@@ -40,7 +44,7 @@ async def dispatch_tasks(tasks: list[dict[str, Any]]) -> dict[str, Any]:
             "lane_id": t.get("lane_id"),
             "channel": t.get("channel", "default"),
             "model": t.get("model", "auto"),
-            "reasoning_effort": t.get("reasoning_effort", "medium"),
+            "reasoning_effort": t.get("reasoning_effort", "auto"),
             "environment": t.get("environment", "auto"),
             "files": _encode_files(t.get("file_paths")),
         }

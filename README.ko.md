@@ -12,7 +12,7 @@
 
 ## 할 수 있는 일
 
-- **여러 작업을 한 번에 보내기.** 작업마다 생각하는 정도, 작업 환경, 모델, 첨부 파일을 따로 정합니다.
+- **여러 작업을 한 번에 보내기.** 작업마다 모델, 추론 정도(Light~Ultra), 작업 환경, 첨부 파일을 따로 정하거나 Dot에게 맡깁니다. 설정은 요청으로 전달되며, 실제로 적용되는 범위는 계정에 따라 다릅니다.
 
   ![대시보드에서 동시에 할 작업을 적는 화면](docs/images/compose-ko.png)
 
@@ -85,7 +85,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 
 > dot-nexus-mcp 연결을 get_current_user로 확인하고, channel="default"로 poll_tasks(wait_seconds=25)를 반복 호출해 작업을 받아줘.
 >
-> - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해.
+> - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.
 > - attached_files가 있으면 download_attached_file로 읽고, 진행 상황은 report_progress로 보고해.
 > - 확인할 것이 있으면 ask_followup으로 묻고, 답은 poll_tasks의 control_events로 받아.
 > - 결과 파일은 upload_artifact, 최종 답변은 reply_to_app으로 보내줘.

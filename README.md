@@ -12,7 +12,7 @@ Write tasks in a local web dashboard, or let a coding agent such as Claude Code,
 
 ## What you can do
 
-- **Send several tasks together.** Give each one its own thinking effort, environment, model and attachments.
+- **Send several tasks together.** Give each one its own model, thinking effort (Light to Ultra), environment and attachments, or let Dot choose. These are requests, so what Dot can apply depends on your account.
 
   ![Writing parallel tasks in the dashboard](docs/images/compose-en.png)
 
@@ -85,7 +85,7 @@ Paste this into your Dot chat. The dashboard also has a copy button for it.
 
 > Check the dot-nexus-mcp connection with get_current_user, then keep calling poll_tasks(channel="default", wait_seconds=25) to receive tasks.
 >
-> - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment.
+> - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 > - Read attached_files with download_attached_file and report progress with report_progress.
 > - If something is unclear, use ask_followup; the answer arrives in control_events from poll_tasks.
 > - Return files with upload_artifact and always finish with reply_to_app.
