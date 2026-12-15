@@ -1,0 +1,11 @@
+control_plane:
+  # OpenAI Platform에서 발급한 Tunnels (Read + Use) 전용 Restricted API Key 경로
+  api_key: file:/path/to/your/runtime.key
+
+tunnel:
+  # OpenAI Platform > Settings > Tunnels 에서 생성한 tunnel_id
+  id: tunnel_YOUR_TUNNEL_ID_HERE
+
+mcp:
+  server_urls:
+    - url: http://127.0.0.1:8765/dot/mcp

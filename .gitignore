@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.uv/
+dist/
+*.egg-info/
+
+# Local SQLite DB & Artifacts
+dot_nexus.db*
+dot_artifacts/
+
+# Secrets & Tunnel Config (실제 ID/키 파일 절대 커밋 금지)
+tunnel-client.yaml
+*.key
+.env
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
