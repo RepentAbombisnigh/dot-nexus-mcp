@@ -15,7 +15,7 @@
 - **非官方项目：** 本项目为独立的开源社区项目，**与 OpenAI 无任何官方关联、背书或赞助关系**。
 - **仅基于标准协议：** 本工具仅使用标准 Model Context Protocol (MCP) 与官方 OpenAI Secure MCP Tunnel，不包含任何私有接口逆向或认证绕过逻辑。
 - **遵守服务条款（ToS）：** 仅限**个人本地开发辅助**使用。请勿将本项目用于 ChatGPT 订阅转售/代理（Proxy/Reselling），或运行 24 小时高频自动化轮询等可能违反 OpenAI 服务条款的用途。
-- **安全提示：** 切勿将 `tunnel-client.yaml`、`*.key` 或 `dot_nexus.db` 提交到任何公开仓库。
+- **安全提示：** 切勿将 `tunnel-client.yaml`、`*.key`、`dot_nexus.db` 或 `.nexus_store/` 提交到任何公开仓库。
 
 ---
 
@@ -23,44 +23,69 @@
 
 ```text
 [本地主 Agent (Claude Code / Cursor / Codex)]
-        │  (stdio MCP: agent_mcp.py)
+        │  (stdio MCP: dot-nexus-agent)
         ▼
-[dot-nexus-mcp 核心服务 (127.0.0.1:8765, SQLite WAL + SSE)]
+[dot-nexus-mcp 核心服务 (127.0.0.1:8765, SQLite WAL + 磁盘存储 + SSE)]
         ▲
         │  (本地 HTTP: http://127.0.0.1:8765/dot/mcp)
 [openai/tunnel-client] ──(仅出站 HTTPS 443)──▶ [OpenAI Secure MCP Tunnel] ──▶ [ChatGPT Dot]
 ```
 
-## 核心特性
+## 核心特性 (v0.2)
 
-- **零入站端口 / 零 Webhook：** 仅监听 `127.0.0.1`，通过隧道内长轮询（`poll_tasks`）实现双向实时通信。
-- **并发子代理编排：** 支持从本地 Agent 一次性派发最多 6 个并发 Dot 子代理，并分别指定 `model`、`reasoning_effort` 与 `environment`。
-- **高可靠桥接：** SQLite (WAL) 状态持久化、`idempotency_key` 防重、`superseded_by` 替代取消、交互式追问与中途补充指令。
-- **文件传输与主动推送：** 支持双向文件附件传输、Dot 主动推送消息（`send_to_app`）以及本地 SSE 事件流（`/api/events`）。
+- **零入站端口 / 零 Webhook：** 仅监听 `127.0.0.1`，采用基于 `asyncio.Condition` 的无竞态长轮询（`poll_tasks`）。
+- **并发子代理编排 + `wait_any`：** 最多同时派发 6 个 Dot 子代理；`get_task_status` 与 `get_batch_status` 支持并发等待，**其余子代理继续运行时，只要任意一路完成或提出追问即刻返回**。
+- **磁盘文件存储：** 附件与产出文件直接落盘至 `.nexus_store/`，SQLite 仅保存路径、大小与 SHA-256 校验和，保持数据库轻快。
+- **卡死自动恢复与定期清理：** 后台 Janitor 自动将超时无响应的 `running` 任务标记为 `timed_out`（默认 10 分钟），并定期清理过期记录与文件（默认 30 天）。
+- **跨平台 CLI 入口：** 在 Windows 与 macOS/Linux 上均可直接通过 `dot-nexus-server` 与 `dot-nexus-agent` 启动。
 
 ---
 
 ## 快速开始
 
 ### 1. 安装并启动核心服务
+
+**macOS / Linux:**
 ```bash
 git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
 cd dot-nexus-mcp
 
 uv venv && source .venv/bin/activate
 uv pip install -e .
-python server.py
+dot-nexus-server
+```
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
+cd dot-nexus-mcp
+
+uv venv
+.\.venv\Scripts\Activate.ps1
+uv pip install -e .
+dot-nexus-server
+```
+
+**Windows (Git Bash / UCRT64):**
+```bash
+git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
+cd dot-nexus-mcp
+
+uv venv && source .venv/Scripts/activate
+uv pip install -e .
+dot-nexus-server
 ```
 
 ### 2. 配置 OpenAI Secure MCP Tunnel
 1. 在 **OpenAI Platform → Settings → Tunnels** 中创建新隧道并复制 `tunnel_id`。
-2. 在 **API Keys** 中创建仅包含 **Tunnels (Read + Use)** 权限的受限密钥（Restricted Key），保存至 `~/.config/tunnel-client/runtime.key`（权限设为 `chmod 600`）。
+2. 在 **API Keys** 中创建仅包含 **Tunnels (Read + Use)** 权限的受限密钥（Restricted Key），保存至 `~/.config/tunnel-client/runtime.key`。
 3. 创建本地配置文件并启动隧道：
 ```bash
 cp tunnel-client.yaml.example tunnel-client.yaml
 # 在 tunnel-client.yaml 中填入 runtime.key 路径与 tunnel_id
 
-brew install openai/tools/tunnel-client
+# macOS: brew install openai/tools/tunnel-client
+# Windows: 从 OpenAI 官方发布页下载 tunnel-client
 tunnel-client doctor --profile-file ./tunnel-client.yaml --explain
 tunnel-client run --profile-file ./tunnel-client.yaml
 ```
@@ -80,7 +105,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
   "mcpServers": {
     "dot-nexus": {
       "command": "uv",
-      "args": ["run", "--directory", "/ABSOLUTE/PATH/TO/dot-nexus-mcp", "python", "agent_mcp.py"]
+      "args": ["run", "--directory", "/ABSOLUTE/PATH/TO/dot-nexus-mcp", "dot-nexus-agent"]
     }
   }
 }

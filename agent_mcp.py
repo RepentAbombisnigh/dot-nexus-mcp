@@ -1,11 +1,12 @@
 import base64
+import os
 from pathlib import Path
 from typing import Any
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-BRIDGE_URL = "http://127.0.0.1:8765"
+BRIDGE_URL = os.getenv("DOT_NEXUS_BRIDGE_URL", "http://127.0.0.1:8765")
 mcp = FastMCP("dot-nexus-agent")
 
 
@@ -27,6 +28,7 @@ def _encode_files(file_paths: list[str] | None) -> list[dict[str, str]]:
 async def dispatch_tasks(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     """
     Dispatch 1 to 6 parallel tasks to ChatGPT Dot native subagents via OpenAI Secure MCP Tunnel.
+    Returns batch_id and created task_ids.
     """
     if not (1 <= len(tasks) <= 6):
         raise ValueError("tasks must contain between 1 and 6 items.")
@@ -51,15 +53,46 @@ async def dispatch_tasks(tasks: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 @mcp.tool()
-async def get_task_status(task_ids: list[str], wait_seconds: int = 15) -> dict[str, Any]:
-    """Check progress, follow-up questions, artifacts, and final answers for one or more task_ids."""
-    results = {}
+async def get_task_status(
+    task_ids: list[str],
+    wait_seconds: int = 20,
+    only_actionable: bool = True,
+) -> dict[str, Any]:
+    """
+    Watch multiple task_ids concurrently (wait_any).
+    Returns immediately as soon as ANY task finishes, asks a follow-up question, cancels, or times out,
+    while the other parallel lanes continue running.
+    """
     async with httpx.AsyncClient(timeout=65.0) as client:
-        for idx, tid in enumerate(task_ids):
-            w = wait_seconds if idx == 0 else 0
-            r = await client.get(f"{BRIDGE_URL}/api/tasks/{tid}", params={"wait_seconds": w})
-            results[tid] = r.json() if r.status_code == 200 else {"error": r.text}
-    return results
+        r = await client.post(
+            f"{BRIDGE_URL}/api/tasks/wait",
+            json={
+                "task_ids": task_ids,
+                "wait_seconds": wait_seconds,
+                "only_actionable": only_actionable,
+            },
+        )
+        r.raise_for_status()
+        return r.json()
+
+
+@mcp.tool()
+async def get_batch_status(
+    batch_id: str,
+    wait_seconds: int = 20,
+    only_actionable: bool = True,
+) -> dict[str, Any]:
+    """
+    Watch all parallel tasks in a batch_id concurrently (wait_any).
+    Returns immediately as soon as ANY lane in the batch finishes or needs a follow-up answer.
+    """
+    async with httpx.AsyncClient(timeout=65.0) as client:
+        r = await client.get(
+            f"{BRIDGE_URL}/api/batches/{batch_id}",
+            params={"wait_seconds": wait_seconds, "only_actionable": only_actionable},
+        )
+        r.raise_for_status()
+        return r.json()
 
 
 @mcp.tool()
@@ -109,7 +142,12 @@ async def download_artifact(task_id: str, filename: str, dest_dir: str = "./dot_
     safe_name = Path(art["filename"]).name
     out_path = out_dir / safe_name
     out_path.write_bytes(base64.b64decode(art["content_b64"]))
-    return {"saved_to": str(out_path), "description": art.get("description", "")}
+    return {
+        "saved_to": str(out_path),
+        "size_bytes": art.get("size_bytes", 0),
+        "sha256": art.get("sha256", ""),
+        "description": art.get("description", ""),
+    }
 
 
 @mcp.tool()
@@ -121,5 +159,9 @@ async def read_push_messages(channel: str = "default", limit: int = 20) -> dict[
         return r.json()
 
 
-if __name__ == "__main__":
+def main() -> None:
     mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

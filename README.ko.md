@@ -15,7 +15,7 @@
 - **비공식 프로젝트:** 본 프로젝트는 독립적인 커뮤니티 오픈소스이며 **OpenAI와 무관한 비공식 프로젝트**입니다.
 - **공식 표준 기반:** 비공개 API 리버스 엔지니어링이나 인증 우회를 사용하지 않으며, 표준 MCP 프로토콜과 공식 OpenAI Secure MCP Tunnel만을 사용합니다.
 - **이용약관 준수:** 본 도구는 **개인 로컬 개발 보조 용도**로 제작되었습니다. ChatGPT 구독 계정을 타인에게 재판매(Proxy/Reselling)하거나, 24시간 과도한 자동화 폴링 루프를 돌려 OpenAI 이용약관(ToS)을 위반하는 용도로 사용하지 마세요.
-- **보안 주의:** `tunnel-client.yaml`, `*.key`, `dot_nexus.db` 파일은 절대 공개 레포지토리에 커밋하지 마세요.
+- **보안 주의:** `tunnel-client.yaml`, `*.key`, `dot_nexus.db`, `.nexus_store/`는 절대 공개 레포지토리에 커밋하지 마세요.
 
 ---
 
@@ -23,44 +23,69 @@
 
 ```text
 [로컬 메인 에이전트 (Claude Code / Cursor / Codex)]
-        │  (stdio MCP: agent_mcp.py)
+        │  (stdio MCP: dot-nexus-agent)
         ▼
-[dot-nexus-mcp 코어 서버 (127.0.0.1:8765, SQLite WAL + SSE)]
+[dot-nexus-mcp 코어 서버 (127.0.0.1:8765, SQLite WAL + 디스크 스토어 + SSE)]
         ▲
         │  (로컬 HTTP: http://127.0.0.1:8765/dot/mcp)
 [openai/tunnel-client] ──(아웃바운드 HTTPS 443)──▶ [OpenAI Secure MCP Tunnel] ──▶ [ChatGPT Dot]
 ```
 
-## 주요 기능
+## 주요 기능 (v0.2)
 
-- **무웹훅·무인바운드 포트:** `127.0.0.1` 로컬 바인딩 + OpenAI Tunnel 내 Long-Poll(`poll_tasks`)로 양방향 실시간 통신
-- **병렬 서브에이전트 오케스트레이션:** 로컬 에이전트에서 최대 6개의 Dot 서브에이전트를 병렬 파견 (`model`, `reasoning_effort`, `environment` 지정)
-- **안정적인 브리지:** SQLite(WAL) 상태 영속화, `idempotency_key` 중복 방지, 작업 대체 취소(`superseded_by`), 중간 질의응답 및 추가 지시
-- **파일 송수신 및 Push:** 서브에이전트 간 파일 첨부/결과물 다운로드, Dot → 로컬 앱 능동 Push(`send_to_app`), 로컬 SSE 스트림(`/api/events`)
+- **무웹훅·무인바운드 포트:** `127.0.0.1` 로컬 바인딩 + `asyncio.Condition` 기반 신호 누락 없는 Long-Poll(`poll_tasks`)
+- **병렬 서브에이전트 오케스트레이션 + `wait_any`:** 최대 6개 Dot 서브에이전트를 병렬 파견하며, `get_task_status` / `get_batch_status`는 **다른 레인이 계속 도는 동안 어느 하나라도 완료되거나 질문(추문)을 던지면 즉시 깨어나 결과를 반환**합니다.
+- **디스크 기반 파일 아티팩트:** 대용량 첨부/결과 파일은 `.nexus_store/`에 바이너리로 저장하고 SQLite에는 경로·크기·SHA256 메타데이터만 기록해 DB 성능을 유지합니다.
+- **멈춘 작업 자동 복구 & DB 정리:** 백그라운드 Janitor가 일정 시간(기본 10분) 응답 없는 `running` 작업을 `timed_out`으로 전환하고, 오래된 완료 작업 및 파일(기본 30일)을 자동 정리합니다.
+- **크로스 플랫폼 CLI:** Windows / macOS / Linux에서 `dot-nexus-server`, `dot-nexus-agent` 명령어로 바로 실행합니다.
 
 ---
 
 ## 빠른 시작
 
 ### 1. 설치 및 코어 서버 실행
+
+**macOS / Linux:**
 ```bash
 git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
 cd dot-nexus-mcp
 
 uv venv && source .venv/bin/activate
 uv pip install -e .
-python server.py
+dot-nexus-server
+```
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
+cd dot-nexus-mcp
+
+uv venv
+.\.venv\Scripts\Activate.ps1
+uv pip install -e .
+dot-nexus-server
+```
+
+**Windows (Git Bash / UCRT64):**
+```bash
+git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
+cd dot-nexus-mcp
+
+uv venv && source .venv/Scripts/activate
+uv pip install -e .
+dot-nexus-server
 ```
 
 ### 2. OpenAI Secure MCP Tunnel 연결
 1. **OpenAI Platform → Settings → Tunnels**에서 새 터널을 생성하고 `tunnel_id`를 복사합니다.
-2. **API Keys**에서 `Tunnels (Read + Use)` 권한만 가진 Restricted Key를 발급받아 `~/.config/tunnel-client/runtime.key` (`chmod 600`)에 저장합니다.
+2. **API Keys**에서 `Tunnels (Read + Use)` 권한만 가진 Restricted Key를 발급받아 `~/.config/tunnel-client/runtime.key`에 저장합니다.
 3. 설정 파일을 만들고 터널을 실행합니다:
 ```bash
 cp tunnel-client.yaml.example tunnel-client.yaml
-# tunnel-client.yaml 안에 api_key 경로와 tunnel id 입력
+# tunnel-client.yaml 안에 runtime.key 경로와 tunnel_id 입력
 
-brew install openai/tools/tunnel-client
+# macOS: brew install openai/tools/tunnel-client
+# Windows: OpenAI 공식 릴리스에서 tunnel-client 바이너리 다운로드
 tunnel-client doctor --profile-file ./tunnel-client.yaml --explain
 tunnel-client run --profile-file ./tunnel-client.yaml
 ```
@@ -81,7 +106,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
   "mcpServers": {
     "dot-nexus": {
       "command": "uv",
-      "args": ["run", "--directory", "/ABSOLUTE/PATH/TO/dot-nexus-mcp", "python", "agent_mcp.py"]
+      "args": ["run", "--directory", "/ABSOLUTE/PATH/TO/dot-nexus-mcp", "dot-nexus-agent"]
     }
   }
 }

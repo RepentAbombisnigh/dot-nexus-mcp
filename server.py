@@ -1,6 +1,9 @@
 import asyncio
+import contextlib
 import json
+import os
 import time
+from contextlib import asynccontextmanager
 from typing import Any
 
 import uvicorn
@@ -10,36 +13,81 @@ from pydantic import BaseModel, Field
 
 from storage import NexusStorage
 
-app = FastAPI(title="dot-nexus-mcp")
+HOST = os.getenv("DOT_NEXUS_HOST", "127.0.0.1")
+PORT = int(os.getenv("DOT_NEXUS_PORT", "8765"))
+STUCK_TIMEOUT_SEC = int(os.getenv("DOT_NEXUS_STUCK_TIMEOUT_SEC", "600"))
+PRUNE_DAYS = int(os.getenv("DOT_NEXUS_PRUNE_DAYS", "30"))
+JANITOR_INTERVAL_SEC = int(os.getenv("DOT_NEXUS_JANITOR_INTERVAL_SEC", "60"))
+
 store = NexusStorage()
 
-dot_wake_events: dict[str, asyncio.Event] = {}
-agent_wake_events: dict[str, asyncio.Event] = {}
+# Race-free wakeup primitives using monotonic version counters + asyncio.Condition
+dot_cond = asyncio.Condition()
+dot_channel_versions: dict[str, int] = {}
+
+agent_cond = asyncio.Condition()
+task_versions: dict[str, int] = {}
+
 sse_subscribers: list[asyncio.Queue] = []
 
-
-def _get_dot_event(channel: str) -> asyncio.Event:
-    return dot_wake_events.setdefault(channel, asyncio.Event())
+ACTIONABLE_STATUSES = {"completed", "waiting_followup", "cancelled", "timed_out"}
 
 
-def _get_agent_event(task_id: str) -> asyncio.Event:
-    return agent_wake_events.setdefault(task_id, asyncio.Event())
+async def _notify_dot(channel: str) -> None:
+    async with dot_cond:
+        dot_channel_versions[channel] = dot_channel_versions.get(channel, 0) + 1
+        dot_cond.notify_all()
 
 
-def _notify_dot(channel: str) -> None:
-    ev = _get_dot_event(channel)
-    ev.set()
+async def _notify_agent(task_id: str, event_payload: dict[str, Any]) -> None:
+    async with agent_cond:
+        task_versions[task_id] = task_versions.get(task_id, 0) + 1
+        agent_cond.notify_all()
 
-
-def _notify_agent(task_id: str, event_payload: dict[str, Any]) -> None:
-    ev = _get_agent_event(task_id)
-    ev.set()
     for q in list(sse_subscribers):
         try:
             q.put_nowait(event_payload)
         except asyncio.QueueFull:
             pass
 
+
+async def _janitor_loop() -> None:
+    """Background task: recover stuck running tasks and prune old terminal records."""
+    last_prune = 0.0
+    while True:
+        try:
+            await asyncio.sleep(JANITOR_INTERVAL_SEC)
+            recovered = store.recover_stuck_tasks(timeout_seconds=STUCK_TIMEOUT_SEC)
+            for tid in recovered:
+                await _notify_agent(tid, {"type": "timed_out", "task_id": tid})
+
+            now = time.time()
+            if now - last_prune >= 3600:
+                store.prune_completed(days=PRUNE_DAYS)
+                last_prune = now
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    janitor = asyncio.create_task(_janitor_loop())
+    try:
+        yield
+    finally:
+        janitor.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await janitor
+
+
+app = FastAPI(title="dot-nexus-mcp", version="0.2.0", lifespan=lifespan)
+
+
+# ============================================================
+# 1. Dot MCP Tools (via OpenAI Secure MCP Tunnel)
+# ============================================================
 
 DOT_MCP_TOOLS = [
     {
@@ -85,7 +133,7 @@ DOT_MCP_TOOLS = [
     },
     {
         "name": "report_progress",
-        "description": "Send an idempotent progress update for a running task/subagent lane.",
+        "description": "Send an idempotent progress update (also refreshes heartbeat to prevent stuck-task timeout).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -112,7 +160,7 @@ DOT_MCP_TOOLS = [
     },
     {
         "name": "upload_artifact",
-        "description": "Upload a generated file/diff/report from Dot back to the local workspace (base64 encoded).",
+        "description": "Upload a generated file/diff/report from Dot back to the local disk store (base64 encoded).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -170,6 +218,7 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
         return {
             "status": "connected",
             "bridge": "dot-nexus-mcp",
+            "version": "0.2.0",
             "transport": "openai-secure-mcp-tunnel",
             "timestamp": time.time(),
         }
@@ -179,16 +228,19 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
         wait_seconds = min(max(int(args.get("wait_seconds", 25)), 0), 55)
         limit = min(max(int(args.get("limit", 6)), 1), 6)
 
+        # Record version BEFORE DB check to prevent lost-wakeup race condition
+        observed_ver = dot_channel_versions.get(channel, 0)
         payload = store.claim_pending_for_dot(channel=channel, limit=limit)
         if payload["new_tasks"] or payload["control_events"] or wait_seconds == 0:
             return payload
 
-        ev = _get_dot_event(channel)
-        ev.clear()
-        try:
-            await asyncio.wait_for(ev.wait(), timeout=wait_seconds)
-        except asyncio.TimeoutError:
-            pass
+        async with dot_cond:
+            if dot_channel_versions.get(channel, 0) == observed_ver:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(
+                        dot_cond.wait_for(lambda: dot_channel_versions.get(channel, 0) > observed_ver),
+                        timeout=wait_seconds,
+                    )
         return store.claim_pending_for_dot(channel=channel, limit=limit)
 
     if name == "get_task":
@@ -211,7 +263,7 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
             idempotency_key=args["idempotency_key"],
         )
         if inserted:
-            _notify_agent(args["task_id"], {"type": "progress", "task_id": args["task_id"], "message": args["message"]})
+            await _notify_agent(args["task_id"], {"type": "progress", "task_id": args["task_id"], "message": args["message"]})
         return {"ok": True, "deduplicated": not inserted}
 
     if name == "ask_followup":
@@ -223,24 +275,24 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
         )
         store.set_task_status(args["task_id"], "waiting_followup")
         if inserted:
-            _notify_agent(args["task_id"], {"type": "followup_question", "task_id": args["task_id"], "question": args["question"]})
+            await _notify_agent(args["task_id"], {"type": "followup_question", "task_id": args["task_id"], "question": args["question"]})
         return {"ok": True, "status": "waiting_followup"}
 
     if name == "upload_artifact":
-        store.save_artifact(
+        meta = store.save_artifact(
             task_id=args["task_id"],
             direction="from_dot",
             filename=args["filename"],
             content_b64=args["content_base64"],
             description=args.get("description", ""),
         )
-        _notify_agent(args["task_id"], {"type": "artifact_uploaded", "task_id": args["task_id"], "filename": args["filename"]})
-        return {"ok": True, "filename": args["filename"]}
+        await _notify_agent(args["task_id"], {"type": "artifact_uploaded", "task_id": args["task_id"], **meta})
+        return {"ok": True, **meta}
 
     if name == "reply_to_app":
         store.set_task_status(args["task_id"], "completed", final_answer=args["final_answer"])
         store.add_event(args["task_id"], "final_answer", {"final_answer": args["final_answer"]})
-        _notify_agent(args["task_id"], {"type": "completed", "task_id": args["task_id"], "final_answer": args["final_answer"]})
+        await _notify_agent(args["task_id"], {"type": "completed", "task_id": args["task_id"], "final_answer": args["final_answer"]})
         return {"ok": True, "status": "completed"}
 
     if name == "cancel_request":
@@ -250,13 +302,13 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
             superseded_by=args.get("superseded_by"),
             cancel_reason=args.get("reason", ""),
         )
-        _notify_agent(args["task_id"], {"type": "cancelled", "task_id": args["task_id"]})
+        await _notify_agent(args["task_id"], {"type": "cancelled", "task_id": args["task_id"]})
         return {"ok": True, "status": "cancelled"}
 
     if name == "send_to_app":
         channel = args.get("channel", "default")
         msg_id = store.add_push_message(channel, args["message"], args.get("metadata", {}))
-        _notify_agent("push", {"type": "push_message", "id": msg_id, "channel": channel, "message": args["message"]})
+        await _notify_agent("push", {"type": "push_message", "id": msg_id, "channel": channel, "message": args["message"]})
         return {"ok": True, "message_id": msg_id}
 
     raise ValueError(f"Unknown tool: {name}")
@@ -276,7 +328,7 @@ async def dot_mcp_endpoint(request: Request) -> JSONResponse:
             "result": {
                 "protocolVersion": params.get("protocolVersion", "2025-03-26"),
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "dot-nexus-mcp", "version": "0.1.0"},
+                "serverInfo": {"name": "dot-nexus-mcp", "version": "0.2.0"},
             },
         })
 
@@ -315,6 +367,10 @@ async def dot_mcp_endpoint(request: Request) -> JSONResponse:
     )
 
 
+# ============================================================
+# 2. Local Main Agent & App REST / SSE API (127.0.0.1 only)
+# ============================================================
+
 class FileAttachment(BaseModel):
     filename: str
     content_b64: str
@@ -335,6 +391,15 @@ class DispatchRequest(BaseModel):
     tasks: list[TaskSpec] = Field(min_length=1, max_length=6)
 
 
+class WaitRequest(BaseModel):
+    task_ids: list[str] = Field(min_length=1, max_length=12)
+    wait_seconds: int = Field(default=20, ge=0, le=55)
+    only_actionable: bool = Field(
+        default=True,
+        description="If True, wake up immediately when any task enters completed/waiting_followup/cancelled/timed_out.",
+    )
+
+
 class ControlInput(BaseModel):
     text: str
     files: list[FileAttachment] = Field(default_factory=list)
@@ -345,13 +410,89 @@ class CancelInput(BaseModel):
     reason: str = ""
 
 
+async def _wait_for_any_tasks(task_ids: list[str], wait_seconds: int, only_actionable: bool = True) -> dict[str, Any]:
+    """Wait concurrently on multiple tasks; return as soon as any task becomes actionable or updates."""
+    deadline = time.monotonic() + min(max(wait_seconds, 0), 55)
+
+    while True:
+        observed = {tid: task_versions.get(tid, 0) for tid in task_ids}
+        tasks = store.get_tasks_by_ids(task_ids)
+        ready_ids = [
+            tid for tid, t in tasks.items()
+            if isinstance(t, dict) and t.get("status") in ACTIONABLE_STATUSES
+        ]
+        all_done = all(
+            isinstance(t, dict) and (t.get("status") in {"completed", "cancelled", "timed_out"} or "error" in t)
+            for t in tasks.values()
+        )
+
+        remaining = deadline - time.monotonic()
+        if ready_ids or all_done or remaining <= 0:
+            return {
+                "ready_task_ids": ready_ids,
+                "all_done": all_done,
+                "tasks": tasks,
+            }
+
+        async with agent_cond:
+            def _any_changed() -> bool:
+                return any(task_versions.get(tid, 0) > observed[tid] for tid in task_ids)
+
+            if not _any_changed():
+                try:
+                    await asyncio.wait_for(agent_cond.wait_for(_any_changed), timeout=remaining)
+                except asyncio.TimeoutError:
+                    tasks = store.get_tasks_by_ids(task_ids)
+                    ready_ids = [
+                        tid for tid, t in tasks.items()
+                        if isinstance(t, dict) and t.get("status") in ACTIONABLE_STATUSES
+                    ]
+                    return {
+                        "ready_task_ids": ready_ids,
+                        "all_done": all_done,
+                        "tasks": tasks,
+                    }
+
+        if not only_actionable:
+            tasks = store.get_tasks_by_ids(task_ids)
+            ready_ids = [
+                tid for tid, t in tasks.items()
+                if isinstance(t, dict) and t.get("status") in ACTIONABLE_STATUSES
+            ]
+            changed_ids = [tid for tid in task_ids if task_versions.get(tid, 0) > observed[tid]]
+            return {
+                "ready_task_ids": ready_ids,
+                "changed_task_ids": changed_ids,
+                "all_done": all(
+                    isinstance(t, dict) and (t.get("status") in {"completed", "cancelled", "timed_out"} or "error" in t)
+                    for t in tasks.values()
+                ),
+                "tasks": tasks,
+            }
+
+
 @app.post("/api/tasks/dispatch")
 async def api_dispatch(req: DispatchRequest) -> dict[str, Any]:
     specs = [t.model_dump() for t in req.tasks]
     batch_id, created = store.create_tasks(specs)
-    for c in created:
-        _notify_dot(c["channel"])
+    channels = {c["channel"] for c in created}
+    for ch in channels:
+        await _notify_dot(ch)
     return {"batch_id": batch_id, "tasks": created}
+
+
+@app.post("/api/tasks/wait")
+async def api_wait_tasks(req: WaitRequest) -> dict[str, Any]:
+    return await _wait_for_any_tasks(req.task_ids, req.wait_seconds, only_actionable=req.only_actionable)
+
+
+@app.get("/api/batches/{batch_id}")
+async def api_get_batch(batch_id: str, wait_seconds: int = 0, only_actionable: bool = True) -> dict[str, Any]:
+    task_ids = store.get_batch_task_ids(batch_id)
+    if not task_ids:
+        raise HTTPException(status_code=404, detail="batch_not_found")
+    result = await _wait_for_any_tasks(task_ids, wait_seconds, only_actionable=only_actionable)
+    return {"batch_id": batch_id, **result}
 
 
 @app.get("/api/tasks/{task_id}")
@@ -360,13 +501,8 @@ async def api_get_task(task_id: str, wait_seconds: int = 0) -> dict[str, Any]:
     if not task:
         raise HTTPException(status_code=404, detail="task_not_found")
     if wait_seconds > 0 and task["status"] in ("queued", "running"):
-        ev = _get_agent_event(task_id)
-        ev.clear()
-        try:
-            await asyncio.wait_for(ev.wait(), timeout=min(wait_seconds, 55))
-        except asyncio.TimeoutError:
-            pass
-        task = store.get_task(task_id)
+        res = await _wait_for_any_tasks([task_id], wait_seconds, only_actionable=True)
+        return res["tasks"][task_id]
     return task
 
 
@@ -377,7 +513,7 @@ async def api_answer_followup(task_id: str, body: ControlInput) -> dict[str, Any
         raise HTTPException(status_code=404, detail="task_not_found")
     store.add_event(task_id, "followup_answer", {"answer": body.text}, delivered_to_dot=0)
     store.set_task_status(task_id, "running")
-    _notify_dot(task["channel"])
+    await _notify_dot(task["channel"])
     return {"ok": True}
 
 
@@ -394,7 +530,7 @@ async def api_supplement(task_id: str, body: ControlInput) -> dict[str, Any]:
         {"instruction": body.text, "attached_files": [f.filename for f in body.files]},
         delivered_to_dot=0,
     )
-    _notify_dot(task["channel"])
+    await _notify_dot(task["channel"])
     return {"ok": True}
 
 
@@ -410,7 +546,8 @@ async def api_cancel(task_id: str, body: CancelInput) -> dict[str, Any]:
         {"superseded_by": body.superseded_by, "reason": body.reason},
         delivered_to_dot=0,
     )
-    _notify_dot(task["channel"])
+    await _notify_dot(task["channel"])
+    await _notify_agent(task_id, {"type": "cancelled", "task_id": task_id})
     return {"ok": True}
 
 
@@ -443,5 +580,9 @@ async def api_sse_events():
     return StreamingResponse(stream(), media_type="text/event-stream")
 
 
+def main() -> None:
+    uvicorn.run(app, host=HOST, port=PORT)
+
+
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=8765)
+    main()

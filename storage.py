@@ -1,4 +1,7 @@
+import base64
+import hashlib
 import json
+import shutil
 import sqlite3
 import time
 import uuid
@@ -6,11 +9,14 @@ from pathlib import Path
 from typing import Any
 
 DB_PATH = Path("dot_nexus.db")
+ARTIFACT_ROOT = Path(".nexus_store")
 
 
 class NexusStorage:
-    def __init__(self, db_path: Path = DB_PATH):
-        self.db_path = db_path
+    def __init__(self, db_path: Path = DB_PATH, artifact_root: Path = ARTIFACT_ROOT):
+        self.db_path = Path(db_path)
+        self.artifact_root = Path(artifact_root)
+        self.artifact_root.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def _conn(self) -> sqlite3.Connection:
@@ -40,6 +46,9 @@ class NexusStorage:
                 updated_at REAL NOT NULL
             );
 
+            CREATE INDEX IF NOT EXISTS idx_tasks_batch_id ON tasks(batch_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_channel_status ON tasks(channel, status);
+
             CREATE TABLE IF NOT EXISTS task_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 task_id TEXT NOT NULL,
@@ -57,7 +66,10 @@ class NexusStorage:
                 task_id TEXT NOT NULL,
                 direction TEXT NOT NULL, -- 'to_dot' | 'from_dot'
                 filename TEXT NOT NULL,
-                content_b64 TEXT NOT NULL,
+                rel_path TEXT,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                sha256 TEXT DEFAULT '',
+                content_b64 TEXT DEFAULT '', -- legacy fallback only
                 description TEXT DEFAULT '',
                 created_at REAL NOT NULL,
                 FOREIGN KEY(task_id) REFERENCES tasks(task_id) ON DELETE CASCADE
@@ -71,6 +83,26 @@ class NexusStorage:
                 created_at REAL NOT NULL
             );
             """)
+            # Lightweight migration for existing v0.1 databases
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(artifacts)").fetchall()}
+            if "rel_path" not in cols:
+                conn.execute("ALTER TABLE artifacts ADD COLUMN rel_path TEXT")
+            if "size_bytes" not in cols:
+                conn.execute("ALTER TABLE artifacts ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0")
+            if "sha256" not in cols:
+                conn.execute("ALTER TABLE artifacts ADD COLUMN sha256 TEXT DEFAULT ''")
+
+    def _write_artifact_file(self, task_id: str, direction: str, filename: str, content_b64: str) -> tuple[str, int, str]:
+        raw_bytes = base64.b64decode(content_b64)
+        sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        safe_name = Path(filename).name
+        target_dir = self.artifact_root / task_id / direction
+        target_dir.mkdir(parents=True, exist_ok=True)
+        unique_name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}_{safe_name}"
+        file_path = target_dir / unique_name
+        file_path.write_bytes(raw_bytes)
+        rel_path = str(file_path.relative_to(self.artifact_root))
+        return rel_path, len(raw_bytes), sha256
 
     def create_tasks(self, specs: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
         now = time.time()
@@ -101,18 +133,23 @@ class NexusStorage:
                     ),
                 )
                 for f in spec.get("files", []):
+                    safe_name = Path(f["filename"]).name
+                    rel_path, size_bytes, sha256 = self._write_artifact_file(
+                        task_id, "to_dot", safe_name, f["content_b64"]
+                    )
                     conn.execute(
                         """
-                        INSERT INTO artifacts (task_id, direction, filename, content_b64, description, created_at)
-                        VALUES (?, 'to_dot', ?, ?, ?, ?)
+                        INSERT INTO artifacts
+                        (task_id, direction, filename, rel_path, size_bytes, sha256, content_b64, description, created_at)
+                        VALUES (?, 'to_dot', ?, ?, ?, ?, '', ?, ?)
                         """,
-                        (task_id, f["filename"], f["content_b64"], f.get("description", ""), now),
+                        (task_id, safe_name, rel_path, size_bytes, sha256, f.get("description", ""), now),
                     )
                 created.append({"task_id": task_id, "lane_id": lane_id, "channel": channel, "status": "queued"})
         return batch_id, created
 
     def claim_pending_for_dot(self, channel: str = "default", limit: int = 6) -> dict[str, Any]:
-        """Dot이 터널을 통해 가져갈 신규 작업 + 추가 지시/추문 답변/취소 신호를 반환."""
+        """Claim newly queued tasks and undelivered control events for Dot."""
         now = time.time()
         with self._conn() as conn:
             rows = conn.execute(
@@ -130,7 +167,11 @@ class NexusStorage:
                     (now, r["task_id"]),
                 )
                 files = conn.execute(
-                    "SELECT filename, description FROM artifacts WHERE task_id = ? AND direction = 'to_dot'",
+                    """
+                    SELECT filename, size_bytes, sha256, description
+                    FROM artifacts
+                    WHERE task_id = ? AND direction = 'to_dot'
+                    """,
                     (r["task_id"],),
                 ).fetchall()
                 item = dict(r)
@@ -170,7 +211,7 @@ class NexusStorage:
         idempotency_key: str | None = None,
         delivered_to_dot: int = 1,
     ) -> bool:
-        """멱등성 키 지원 이벤트 기록. 중복이면 False 반환."""
+        """Record an event with optional idempotency_key deduplication."""
         now = time.time()
         with self._conn() as conn:
             try:
@@ -219,7 +260,10 @@ class NexusStorage:
                 (task_id,),
             ).fetchall()
             artifacts = conn.execute(
-                "SELECT id, direction, filename, description, created_at FROM artifacts WHERE task_id = ? ORDER BY id ASC",
+                """
+                SELECT id, direction, filename, size_bytes, sha256, description, created_at
+                FROM artifacts WHERE task_id = ? ORDER BY id ASC
+                """,
                 (task_id,),
             ).fetchall()
             data = dict(row)
@@ -235,31 +279,66 @@ class NexusStorage:
             data["artifacts"] = [dict(a) for a in artifacts]
             return data
 
-    def save_artifact(self, task_id: str, direction: str, filename: str, content_b64: str, description: str = "") -> None:
+    def get_tasks_by_ids(self, task_ids: list[str]) -> dict[str, dict[str, Any]]:
+        results: dict[str, dict[str, Any]] = {}
+        for tid in task_ids:
+            task = self.get_task(tid)
+            results[tid] = task if task is not None else {"error": "task_not_found"}
+        return results
+
+    def get_batch_task_ids(self, batch_id: str) -> list[str]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT task_id FROM tasks WHERE batch_id = ? ORDER BY created_at ASC",
+                (batch_id,),
+            ).fetchall()
+            return [r["task_id"] for r in rows]
+
+    def save_artifact(self, task_id: str, direction: str, filename: str, content_b64: str, description: str = "") -> dict[str, Any]:
         now = time.time()
         safe_name = Path(filename).name
+        rel_path, size_bytes, sha256 = self._write_artifact_file(task_id, direction, safe_name, content_b64)
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO artifacts (task_id, direction, filename, content_b64, description, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO artifacts
+                (task_id, direction, filename, rel_path, size_bytes, sha256, content_b64, description, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)
                 """,
-                (task_id, direction, safe_name, content_b64, description, now),
+                (task_id, direction, safe_name, rel_path, size_bytes, sha256, description, now),
             )
+            conn.execute("UPDATE tasks SET updated_at = ? WHERE task_id = ?", (now, task_id))
+        return {"filename": safe_name, "size_bytes": size_bytes, "sha256": sha256}
 
     def get_artifact(self, task_id: str, direction: str, filename: str) -> dict[str, Any] | None:
         safe_name = Path(filename).name
         with self._conn() as conn:
             row = conn.execute(
                 """
-                SELECT filename, content_b64, description, created_at
+                SELECT filename, rel_path, size_bytes, sha256, content_b64, description, created_at
                 FROM artifacts
                 WHERE task_id = ? AND direction = ? AND filename = ?
                 ORDER BY id DESC LIMIT 1
                 """,
                 (task_id, direction, safe_name),
             ).fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+
+            content_b64 = row["content_b64"] or ""
+            if row["rel_path"]:
+                disk_path = self.artifact_root / row["rel_path"]
+                if disk_path.is_file():
+                    content_b64 = base64.b64encode(disk_path.read_bytes()).decode("ascii")
+
+            return {
+                "filename": row["filename"],
+                "content_b64": content_b64,
+                "size_bytes": row["size_bytes"],
+                "sha256": row["sha256"],
+                "description": row["description"],
+                "created_at": row["created_at"],
+            }
 
     def add_push_message(self, channel: str, message: str, metadata: dict[str, Any]) -> int:
         now = time.time()
@@ -287,11 +366,50 @@ class NexusStorage:
                 for r in rows
             ]
 
+    def recover_stuck_tasks(self, timeout_seconds: int = 600) -> list[str]:
+        """Mark running tasks with no heartbeat/progress for timeout_seconds as timed_out."""
+        cutoff = time.time() - timeout_seconds
+        now = time.time()
+        recovered: list[str] = []
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT task_id FROM tasks WHERE status = 'running' AND updated_at < ?",
+                (cutoff,),
+            ).fetchall()
+            for r in rows:
+                tid = r["task_id"]
+                conn.execute(
+                    "UPDATE tasks SET status = 'timed_out', cancel_reason = 'auto_timeout', updated_at = ? WHERE task_id = ?",
+                    (now, tid),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO task_events (task_id, event_type, payload_json, delivered_to_dot, created_at)
+                    VALUES (?, 'timed_out', ?, 1, ?)
+                    """,
+                    (tid, json.dumps({"reason": f"No progress for {timeout_seconds}s"}), now),
+                )
+                recovered.append(tid)
+        return recovered
+
     def prune_completed(self, days: int = 30) -> int:
+        """Delete old terminal tasks and remove their disk artifacts."""
         cutoff = time.time() - days * 86400
         with self._conn() as conn:
-            cur = conn.execute(
-                "DELETE FROM tasks WHERE status IN ('completed', 'cancelled') AND updated_at < ?",
+            rows = conn.execute(
+                """
+                SELECT task_id FROM tasks
+                WHERE status IN ('completed', 'cancelled', 'timed_out') AND updated_at < ?
+                """,
                 (cutoff,),
-            )
-            return cur.rowcount
+            ).fetchall()
+            task_ids = [r["task_id"] for r in rows]
+            if not task_ids:
+                return 0
+            placeholders = ",".join("?" for _ in task_ids)
+            cur = conn.execute(f"DELETE FROM tasks WHERE task_id IN ({placeholders})", task_ids)
+            deleted = cur.rowcount
+
+        for tid in task_ids:
+            shutil.rmtree(self.artifact_root / tid, ignore_errors=True)
+        return deleted
