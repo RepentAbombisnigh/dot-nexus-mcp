@@ -42,6 +42,8 @@ class NexusStorage:
                 final_answer TEXT,
                 superseded_by TEXT,
                 cancel_reason TEXT,
+                used_model TEXT,  -- reported by Dot, may differ from the requested model
+                used_effort TEXT,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -91,6 +93,10 @@ class NexusStorage:
                 conn.execute("ALTER TABLE artifacts ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0")
             if "sha256" not in cols:
                 conn.execute("ALTER TABLE artifacts ADD COLUMN sha256 TEXT DEFAULT ''")
+            task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            for col in ("used_model", "used_effort"):
+                if col not in task_cols:
+                    conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} TEXT")
 
     def _write_artifact_file(self, task_id: str, direction: str, filename: str, content_b64: str) -> tuple[str, int, str]:
         raw_bytes = base64.b64decode(content_b64)
@@ -250,6 +256,20 @@ class NexusStorage:
                 (status, final_answer, superseded_by, cancel_reason, now, task_id),
             )
 
+    def set_used_settings(self, task_id: str, model: str | None, effort: str | None) -> None:
+        """Store the model and effort Dot says it used. Missing values keep the earlier report."""
+        clean = [str(v).strip()[:80] or None if v else None for v in (model, effort)]
+        if not any(clean):
+            return
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE tasks SET used_model = COALESCE(?, used_model), used_effort = COALESCE(?, used_effort)
+                WHERE task_id = ?
+                """,
+                (*clean, task_id),
+            )
+
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
@@ -285,7 +305,7 @@ class NexusStorage:
             rows = conn.execute(
                 """
                 SELECT task_id, batch_id, lane_id, channel, substr(prompt, 1, 200) AS prompt,
-                       status, created_at, updated_at
+                       status, model, reasoning_effort, used_model, used_effort, created_at, updated_at
                 FROM tasks ORDER BY created_at DESC, rowid ASC LIMIT ?
                 """,
                 (limit,),

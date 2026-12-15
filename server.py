@@ -118,6 +118,17 @@ async def _local_callers_only(request: Request, call_next):
 # 1. Dot MCP Tools (via OpenAI Secure MCP Tunnel)
 # ============================================================
 
+USED_SETTINGS_SCHEMA = {
+    "used_model": {
+        "type": "string",
+        "description": "Model actually running this task, e.g. gpt-6.3-astra. Omit if you do not know; never guess.",
+    },
+    "used_effort": {
+        "type": "string",
+        "description": "Reasoning effort actually used: low, medium, high, xhigh, max or ultra. Omit if you do not know.",
+    },
+}
+
 DOT_MCP_TOOLS = [
     {
         "name": "get_current_user",
@@ -170,6 +181,7 @@ DOT_MCP_TOOLS = [
                 "message": {"type": "string"},
                 "idempotency_key": {"type": "string"},
                 "lane_id": {"type": "string"},
+                **USED_SETTINGS_SCHEMA,
             },
             "required": ["task_id", "message", "idempotency_key"],
         },
@@ -209,6 +221,7 @@ DOT_MCP_TOOLS = [
             "properties": {
                 "task_id": {"type": "string"},
                 "final_answer": {"type": "string"},
+                **USED_SETTINGS_SCHEMA,
             },
             "required": ["task_id", "final_answer"],
         },
@@ -295,6 +308,9 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
         if not art:
             return {"error": "file_not_found"}
         return art
+
+    if name in ("report_progress", "reply_to_app"):
+        store.set_used_settings(args["task_id"], args.get("used_model"), args.get("used_effort"))
 
     if name == "report_progress":
         inserted = store.add_event(

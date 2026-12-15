@@ -12,7 +12,7 @@
 
 ## 可以做什么
 
-- **一次发送多个任务。** 每个任务都可以单独设置模型、思考强度（Light 到 Ultra）、运行环境和附件，也可以交给 Dot 选择。这些设置是请求，实际能否生效取决于你的账号。
+- **一次发送多个任务。** 每个任务都可以单独设置模型、思考强度（Light 到 Ultra）、运行环境和附件，也可以交给 Dot 选择。这些设置是请求，实际能否生效取决于你的账号。任务列表会显示 Dot 报告的实际模型和思考强度。
 
   ![在面板中填写并行任务](docs/images/compose-zh.png)
 
@@ -86,6 +86,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 > 请先用 get_current_user 确认 dot-nexus-mcp 连接，然后循环调用 poll_tasks(channel="default", wait_seconds=25) 接收任务。
 >
 > - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
+> - 在 report_progress 和 reply_to_app 中，用 used_model 和 used_effort 写明实际使用的模型和思考强度。不清楚时请留空，不要猜测。
 > - 有 attached_files 时用 download_attached_file 读取，用 report_progress 汇报进度。
 > - 需要确认时用 ask_followup 提问，回答会通过 poll_tasks 的 control_events 返回。
 > - 结果文件用 upload_artifact 上传，最终回答用 reply_to_app 返回。
