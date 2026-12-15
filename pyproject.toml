@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dot-nexus-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Hybrid Dot MCP combining dots-bridge reliability and DotMCP multi-subagent orchestration over OpenAI Secure MCP Tunnel"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,7 +12,7 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
     "httpx>=0.27.0",
-    "mcp>=1.2.0",
+    "mcp>=1.2.0,<2",
     "pydantic>=2.9.0",
 ]
 
@@ -22,3 +22,7 @@ dot-nexus-agent = "agent_mcp:main"
 
 [tool.setuptools]
 py-modules = ["storage", "server", "agent_mcp"]
+packages = ["nexus_web"]
+
+[tool.setuptools.package-data]
+nexus_web = ["*.html"]

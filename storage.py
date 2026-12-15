@@ -279,6 +279,19 @@ class NexusStorage:
             data["artifacts"] = [dict(a) for a in artifacts]
             return data
 
+    def list_tasks(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Newest-first task summaries for the dashboard (prompt is truncated)."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT task_id, batch_id, lane_id, channel, substr(prompt, 1, 200) AS prompt,
+                       status, created_at, updated_at
+                FROM tasks ORDER BY created_at DESC, rowid ASC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def get_tasks_by_ids(self, task_ids: list[str]) -> dict[str, dict[str, Any]]:
         results: dict[str, dict[str, Any]] = {}
         for tid in task_ids:

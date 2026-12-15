@@ -4,11 +4,13 @@ import json
 import os
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from storage import NexusStorage
@@ -19,7 +21,14 @@ STUCK_TIMEOUT_SEC = int(os.getenv("DOT_NEXUS_STUCK_TIMEOUT_SEC", "600"))
 PRUNE_DAYS = int(os.getenv("DOT_NEXUS_PRUNE_DAYS", "30"))
 JANITOR_INTERVAL_SEC = int(os.getenv("DOT_NEXUS_JANITOR_INTERVAL_SEC", "60"))
 
+VERSION = "0.3.0"
+DASHBOARD_HTML = Path(__file__).resolve().parent / "nexus_web" / "dashboard.html"
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
 store = NexusStorage()
+
+# Dot presence, shown on the dashboard. In-memory only: it describes this server run.
+dot_presence: dict[str, Any] = {"last_seen": None, "active_polls": 0}
 
 # Race-free wakeup primitives using monotonic version counters + asyncio.Condition
 dot_cond = asyncio.Condition()
@@ -43,7 +52,11 @@ async def _notify_agent(task_id: str, event_payload: dict[str, Any]) -> None:
     async with agent_cond:
         task_versions[task_id] = task_versions.get(task_id, 0) + 1
         agent_cond.notify_all()
+    _broadcast(event_payload)
 
+
+def _broadcast(event_payload: dict[str, Any]) -> None:
+    """Push an event to SSE listeners without waking agents that wait on a task."""
     for q in list(sse_subscribers):
         try:
             q.put_nowait(event_payload)
@@ -82,7 +95,23 @@ async def lifespan(_app: FastAPI):
             await janitor
 
 
-app = FastAPI(title="dot-nexus-mcp", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="dot-nexus-mcp", version=VERSION, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _local_callers_only(request: Request, call_next):
+    """Stop other websites open in the user's browser from driving the local API.
+
+    The Host check blocks DNS rebinding and the Origin check blocks cross-site requests.
+    /dot/mcp is exempt because the tunnel may forward ChatGPT's own headers.
+    """
+    if request.url.path != "/dot/mcp":
+        origin = request.headers.get("origin")
+        host = urlsplit(f"//{request.headers.get('host', '')}").hostname
+        allowed = LOCAL_HOSTS | {HOST}
+        if host not in allowed or (origin and urlsplit(origin).hostname not in allowed):
+            return JSONResponse({"detail": "local_access_only"}, status_code=403)
+    return await call_next(request)
 
 
 # ============================================================
@@ -213,12 +242,19 @@ DOT_MCP_TOOLS = [
 ]
 
 
+def _claim_for_dot(channel: str, limit: int) -> dict[str, Any]:
+    payload = store.claim_pending_for_dot(channel=channel, limit=limit)
+    for task in payload["new_tasks"]:
+        _broadcast({"type": "claimed", "task_id": task["task_id"]})
+    return payload
+
+
 async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "get_current_user":
         return {
             "status": "connected",
             "bridge": "dot-nexus-mcp",
-            "version": "0.2.0",
+            "version": VERSION,
             "transport": "openai-secure-mcp-tunnel",
             "timestamp": time.time(),
         }
@@ -230,18 +266,23 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
 
         # Record version BEFORE DB check to prevent lost-wakeup race condition
         observed_ver = dot_channel_versions.get(channel, 0)
-        payload = store.claim_pending_for_dot(channel=channel, limit=limit)
+        payload = _claim_for_dot(channel, limit)
         if payload["new_tasks"] or payload["control_events"] or wait_seconds == 0:
             return payload
 
-        async with dot_cond:
-            if dot_channel_versions.get(channel, 0) == observed_ver:
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(
-                        dot_cond.wait_for(lambda: dot_channel_versions.get(channel, 0) > observed_ver),
-                        timeout=wait_seconds,
-                    )
-        return store.claim_pending_for_dot(channel=channel, limit=limit)
+        dot_presence["active_polls"] += 1
+        try:
+            async with dot_cond:
+                if dot_channel_versions.get(channel, 0) == observed_ver:
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(
+                            dot_cond.wait_for(lambda: dot_channel_versions.get(channel, 0) > observed_ver),
+                            timeout=wait_seconds,
+                        )
+        finally:
+            dot_presence["active_polls"] -= 1
+            dot_presence["last_seen"] = time.time()
+        return _claim_for_dot(channel, limit)
 
     if name == "get_task":
         task = store.get_task(args["task_id"])
@@ -315,8 +356,16 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
 
 
 @app.post("/dot/mcp")
-async def dot_mcp_endpoint(request: Request) -> JSONResponse:
-    body = await request.json()
+async def dot_mcp_endpoint(request: Request) -> Response:
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+            status_code=400,
+        )
     req_id = body.get("id")
     method = body.get("method")
     params = body.get("params") or {}
@@ -328,11 +377,15 @@ async def dot_mcp_endpoint(request: Request) -> JSONResponse:
             "result": {
                 "protocolVersion": params.get("protocolVersion", "2025-03-26"),
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "dot-nexus-mcp", "version": "0.2.0"},
+                "serverInfo": {"name": "dot-nexus-mcp", "version": VERSION},
             },
         })
 
-    if method in ("notifications/initialized", "ping"):
+    # JSON-RPC notifications carry no id and must not get a JSON-RPC response.
+    if isinstance(method, str) and method.startswith("notifications/"):
+        return Response(status_code=202)
+
+    if method == "ping":
         return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": {}})
 
     if method == "tools/list":
@@ -341,6 +394,7 @@ async def dot_mcp_endpoint(request: Request) -> JSONResponse:
     if method == "tools/call":
         tool_name = params.get("name")
         tool_args = params.get("arguments") or {}
+        dot_presence["last_seen"] = time.time()
         try:
             result = await _handle_dot_tool_call(tool_name, tool_args)
             return JSONResponse({
@@ -478,7 +532,37 @@ async def api_dispatch(req: DispatchRequest) -> dict[str, Any]:
     channels = {c["channel"] for c in created}
     for ch in channels:
         await _notify_dot(ch)
+    _broadcast({"type": "dispatched", "batch_id": batch_id})
     return {"batch_id": batch_id, "tasks": created}
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+async def dashboard() -> HTMLResponse:
+    return HTMLResponse(
+        DASHBOARD_HTML.read_text(encoding="utf-8"),
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            ),
+        },
+    )
+
+
+@app.get("/api/status")
+async def api_status() -> dict[str, Any]:
+    last_seen = dot_presence["last_seen"]
+    return {
+        "version": VERSION,
+        "dot_waiting": dot_presence["active_polls"] > 0,
+        "dot_seconds_since_seen": None if last_seen is None else max(0.0, time.time() - last_seen),
+    }
+
+
+@app.get("/api/tasks")
+async def api_list_tasks(limit: int = 100) -> dict[str, Any]:
+    return {"tasks": store.list_tasks(limit=min(max(limit, 1), 500))}
 
 
 @app.post("/api/tasks/wait")
@@ -514,6 +598,7 @@ async def api_answer_followup(task_id: str, body: ControlInput) -> dict[str, Any
     store.add_event(task_id, "followup_answer", {"answer": body.text}, delivered_to_dot=0)
     store.set_task_status(task_id, "running")
     await _notify_dot(task["channel"])
+    _broadcast({"type": "followup_answer", "task_id": task_id})
     return {"ok": True}
 
 
@@ -531,6 +616,7 @@ async def api_supplement(task_id: str, body: ControlInput) -> dict[str, Any]:
         delivered_to_dot=0,
     )
     await _notify_dot(task["channel"])
+    _broadcast({"type": "supplement", "task_id": task_id})
     return {"ok": True}
 
 
@@ -581,7 +667,9 @@ async def api_sse_events():
 
 
 def main() -> None:
-    uvicorn.run(app, host=HOST, port=PORT)
+    print(f"Dashboard: http://{HOST}:{PORT}/", flush=True)
+    # Open dashboards hold an SSE stream, so cap how long Ctrl+C waits for them.
+    uvicorn.run(app, host=HOST, port=PORT, timeout_graceful_shutdown=2)
 
 
 if __name__ == "__main__":

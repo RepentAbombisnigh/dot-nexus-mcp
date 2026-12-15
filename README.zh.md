@@ -1,105 +1,101 @@
 # dot-nexus-mcp
 
-[English](README.md) | [한국어](README.ko.md) | [中文](README.zh.md)
+[English](README.md) | [한국어](README.ko.md) | **中文**
 
-一个用于连接 **ChatGPT Dot** 与本地编程 Agent（**Claude Code / Cursor / Codex**）的混合自定义 MCP 服务器。
+**在自己的电脑上把最多 6 个任务同时交给 ChatGPT Dot，并在一处查看回答和文件。**
 
-本项目融合了 [`uezo/dots-bridge`](https://github.com/uezo/dots-bridge) 的高可靠桥接基础设施（SQLite WAL 持久化、幂等性、任务取消、SSE、主动推送）与 [`gulagala001/DotMCP`](https://github.com/gulagala001/DotMCP) 的多子代理编排能力（最多 6 路并发子代理、模型/推理强度/运行环境指定、文件收发）。
+你可以在本地网页面板中填写任务，也可以让 Claude Code、Cursor、Codex 等编程代理代为发送。Dot 通过 OpenAI Secure MCP Tunnel 接收任务，因此不需要 ngrok 或 Tailscale，也不用开放入站端口。
 
-**无需 Tailscale、无需 ngrok、无需入站 Webhook —— 仅使用官方 OpenAI Secure MCP Tunnel（`tunnel-client`）。**
+![同时发送的 3 个任务：一个进行中，一个已完成，一个正在等待回答 Dot 的提问](docs/images/question-zh.png)
 
----
+<sub>截图使用示例数据。</sub>
 
-## 免责声明与合规说明
+## 可以做什么
 
-- **非官方项目：** 本项目为独立的开源社区项目，**与 OpenAI 无任何官方关联、背书或赞助关系**。
-- **仅基于标准协议：** 本工具仅使用标准 Model Context Protocol (MCP) 与官方 OpenAI Secure MCP Tunnel，不包含任何私有接口逆向或认证绕过逻辑。
-- **遵守服务条款（ToS）：** 仅限**个人本地开发辅助**使用。请勿将本项目用于 ChatGPT 订阅转售/代理（Proxy/Reselling），或运行 24 小时高频自动化轮询等可能违反 OpenAI 服务条款的用途。
-- **安全提示：** 切勿将 `tunnel-client.yaml`、`*.key`、`dot_nexus.db` 或 `.nexus_store/` 提交到任何公开仓库。
+- **一次发送多个任务。** 每个任务都可以单独设置思考强度、运行环境、模型和附件。
 
----
+  ![在面板中填写并行任务](docs/images/compose-zh.png)
 
-## 系统架构
+- **随时参与。** 查看进度、回答 Dot 的提问、补充要求或取消任务，其他任务会继续运行。
+- **取回结果。** 阅读最终回答，下载 Dot 生成的文件。支持浅色和深色模式。
 
-```text
-[本地主 Agent (Claude Code / Cursor / Codex)]
-        │  (stdio MCP: dot-nexus-agent)
-        ▼
-[dot-nexus-mcp 核心服务 (127.0.0.1:8765, SQLite WAL + 磁盘存储 + SSE)]
-        ▲
-        │  (本地 HTTP: http://127.0.0.1:8765/dot/mcp)
-[openai/tunnel-client] ──(仅出站 HTTPS 443)──▶ [OpenAI Secure MCP Tunnel] ──▶ [ChatGPT Dot]
-```
+  ![深色模式下带有可下载文件的已完成任务](docs/images/answer-dark-zh.png)
 
-## 核心特性 (v0.2)
+面板默认使用英文，可在右上角切换为韩文或中文。
 
-- **零入站端口 / 零 Webhook：** 仅监听 `127.0.0.1`，采用基于 `asyncio.Condition` 的无竞态长轮询（`poll_tasks`）。
-- **并发子代理编排 + `wait_any`：** 最多同时派发 6 个 Dot 子代理；`get_task_status` 与 `get_batch_status` 支持并发等待，**其余子代理继续运行时，只要任意一路完成或提出追问即刻返回**。
-- **磁盘文件存储：** 附件与产出文件直接落盘至 `.nexus_store/`，SQLite 仅保存路径、大小与 SHA-256 校验和，保持数据库轻快。
-- **卡死自动恢复与定期清理：** 后台 Janitor 自动将超时无响应的 `running` 任务标记为 `timed_out`（默认 10 分钟），并定期清理过期记录与文件（默认 30 天）。
-- **跨平台 CLI 入口：** 在 Windows 与 macOS/Linux 上均可直接通过 `dot-nexus-server` 与 `dot-nexus-agent` 启动。
+## 准备工作
 
----
+- Python 3.11+ 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- 可以使用 Dot 并能添加自定义 MCP 服务器的 ChatGPT 账号。OpenAI [帮助页面](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)列出的支持范围是 **ChatGPT 网页版的 Business、Enterprise 和 Edu**，没有列出 Plus 和 Pro。在工作区中可能需要管理员授权。
+- 可以创建隧道的 OpenAI Platform 账号
 
-## 快速开始
+Dot 只会收到你发送的任务和文件。本项目不会让 Dot 访问电脑上的其他内容。
 
-### 1. 安装并启动核心服务
+## 安装
 
-**macOS / Linux:**
+### 1. 启动服务器
+
+macOS / Linux：
+
 ```bash
 git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
 cd dot-nexus-mcp
-
-uv venv && source .venv/bin/activate
+uv venv
 uv pip install -e .
-dot-nexus-server
+.venv/bin/dot-nexus-server
 ```
 
-**Windows (PowerShell):**
+Windows（PowerShell）：
+
 ```powershell
 git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
 cd dot-nexus-mcp
-
 uv venv
-.\.venv\Scripts\Activate.ps1
 uv pip install -e .
-dot-nexus-server
+.\.venv\Scripts\dot-nexus-server.exe
 ```
 
-**Windows (Git Bash / UCRT64):**
-```bash
-git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
-cd dot-nexus-mcp
+打开 **http://127.0.0.1:8765/** 即可看到面板。请保持服务器运行。
 
-uv venv && source .venv/Scripts/activate
-uv pip install -e .
-dot-nexus-server
-```
+### 2. 启动隧道
 
-### 2. 配置 OpenAI Secure MCP Tunnel
-1. 在 **OpenAI Platform → Settings → Tunnels** 中创建新隧道并复制 `tunnel_id`。
-2. 在 **API Keys** 中创建仅包含 **Tunnels (Read + Use)** 权限的受限密钥（Restricted Key），保存至 `~/.config/tunnel-client/runtime.key`。
-3. 创建本地配置文件并启动隧道：
+1. 在 [Platform → Tunnels](https://platform.openai.com/settings/organization/tunnels) 创建隧道，关联到你的 ChatGPT 工作区，并复制 `tunnel_id`。
+2. 创建只有 **Tunnels: Read + Use** 权限的受限 [API 密钥](https://platform.openai.com/settings/organization/api-keys)，保存到本文件夹之外的文件中。
+3. 从[官方发布页](https://github.com/openai/tunnel-client/releases)安装 `tunnel-client`。
+4. 另开一个终端，复制示例配置，填入 `tunnel_id` 和密钥文件路径，然后运行：
+
 ```bash
 cp tunnel-client.yaml.example tunnel-client.yaml
-# 在 tunnel-client.yaml 中填入 runtime.key 路径与 tunnel_id
-
-# macOS: brew install openai/tools/tunnel-client
-# Windows: 从 OpenAI 官方发布页下载 tunnel-client
 tunnel-client doctor --profile-file ./tunnel-client.yaml --explain
 tunnel-client run --profile-file ./tunnel-client.yaml
 ```
 
-### 3. 在 ChatGPT Dot 中连接 MCP
-1. 打开 **ChatGPT → Connectors / Plugins → Add custom MCP server**。
-2. 连接方式选择 **Tunnel**，并绑定上述 `tunnel_id`。
-3. 在 Dot 对话框中输入以下指令以启动监听循环：
+### 3. 添加到 ChatGPT
 
-> 请先调用 `get_current_user` 确认 `dot-nexus-mcp` 连接状态，然后循环调用 `poll_tasks(channel="default", wait_seconds=25)` 接收本地任务。
-> - 当收到多个 `new_tasks` 时，按各任务的 `model`、`reasoning_effort` 和 `environment` 并发派发原生子代理执行。
-> - 若存在 `attached_files`，请通过 `download_attached_file` 读取；进度通过 `report_progress(idempotency_key)` 上报；需确认信息时调用 `ask_followup`；产出文件通过 `upload_artifact` 上传；最终结果务必通过 `reply_to_app` 返回。
+1. 在 ChatGPT 网页版打开 [chatgpt.com/plugins](https://chatgpt.com/plugins)，选择 **+ → Add custom MCP server**。
+2. 在 **Connection** 中选择 **Tunnel**，再选择你的隧道。本服务器没有自己的登录功能，认证请选择无。
+3. 阅读并同意提示，然后点击 **Create as a plugin**。
 
-### 4. 在本地主 Agent（Claude Code / Cursor）中注册
+> [!TIP]
+> 表单要求填写命令、环境变量或透传变量？那是桌面应用添加本地 MCP 服务器的表单。请改用上面的网页。
+
+### 4. 让 Dot 开始工作
+
+把下面这段话粘贴到 Dot 对话中，也可以使用面板里的复制按钮。
+
+> 请先用 get_current_user 确认 dot-nexus-mcp 连接，然后循环调用 poll_tasks(channel="default", wait_seconds=25) 接收任务。
+>
+> - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。
+> - 有 attached_files 时用 download_attached_file 读取，用 report_progress 汇报进度。
+> - 需要确认时用 ask_followup 提问，回答会通过 poll_tasks 的 control_events 返回。
+> - 结果文件用 upload_artifact 上传，最终回答用 reply_to_app 返回。
+
+连接成功后，面板会显示 **Dot 正在等待任务**。
+
+## 在编程代理中使用（可选）
+
+在 MCP 客户端中加入以下配置，即可让本地代理向 Dot 发送任务。第 1 步的服务器需要保持运行。
+
 ```json
 {
   "mcpServers": {
@@ -110,3 +106,49 @@ tunnel-client run --profile-file ./tunnel-client.yaml
   }
 }
 ```
+
+工具：`dispatch_tasks`, `get_task_status`, `get_batch_status`, `answer_followup`, `supplement_task`, `cancel_task`, `download_artifact`, `read_push_messages`
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    UI["网页面板"] <--> S["dot-nexus-server<br/>127.0.0.1:8765"]
+    AG["Claude Code / Cursor / Codex"] <--> S
+    S <--> T["tunnel-client"]
+    T -->|"出站 HTTPS"| O["OpenAI Secure MCP Tunnel"]
+    O <--> D["ChatGPT Dot"]
+```
+
+- Dot 通过长轮询领取任务，因此不需要 Webhook。
+- 任务保存在 SQLite（`dot_nexus.db`），文件保存在 `.nexus_store/`，都位于启动服务器时所在的文件夹。
+- 进行中的任务若 10 分钟没有消息，会标记为无响应。已结束的任务在 30 天后删除。
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `DOT_NEXUS_PORT` | `8765` | 服务器端口 |
+| `DOT_NEXUS_STUCK_TIMEOUT_SEC` | `600` | 任务无消息多久后停止（秒） |
+| `DOT_NEXUS_PRUNE_DAYS` | `30` | 已结束任务的保留天数 |
+
+如果更改端口，请同时修改 `tunnel-client.yaml`，并为代理设置 `DOT_NEXUS_BRIDGE_URL`。
+
+## 常见问题
+
+| 现象 | 检查内容 |
+| --- | --- |
+| `No module named 'mcp.server.fastmcp'` | 旧版本安装了 MCP 2.x。请更新仓库并重新运行 `uv pip install -e .`。 |
+| `tunnel-client` 提示 `field tunnel not found` | 配置文件是旧格式。请重新复制 `tunnel-client.yaml.example`。 |
+| ChatGPT 中看不到隧道 | 确认已关联正确的工作区、拥有 **Tunnels: Read + Use** 权限，并且 `tunnel-client` 正在运行。 |
+| 面板显示 Dot 未连接 | Dot 的等待循环已停止。请重新粘贴第 4 步的内容。 |
+
+## 安全与条款
+
+- 非官方社区项目，与 OpenAI 无关联，也未获其认可。
+- 服务器只监听 `127.0.0.1`，没有登录功能。请勿暴露到网络。
+- 任务内容和附件会发送到 ChatGPT。请勿发送机密信息。
+- 切勿提交 `tunnel-client.yaml`、密钥文件、`dot_nexus.db` 或 `.nexus_store/`。
+- 仅供个人使用。请勿转售访问权限，或以违反 OpenAI 条款的方式不间断自动运行。
+
+## 致谢
+
+参考了 [uezo/dots-bridge](https://github.com/uezo/dots-bridge)（可靠的消息传递）和 [gulagala001/DotMCP](https://github.com/gulagala001/DotMCP)（并行子代理）的思路。采用 [MIT](LICENSE) 许可证。

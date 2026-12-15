@@ -1,105 +1,101 @@
 # dot-nexus-mcp
 
-[English](README.md) | [한국어](README.ko.md) | [中文](README.zh.md)
+**English** | [한국어](README.ko.md) | [中文](README.zh.md)
 
-A hybrid custom MCP server bridging **ChatGPT Dot** and local coding agents (**Claude Code, Cursor, Codex**).
+**Hand work to ChatGPT Dot from your own computer, up to 6 tasks at once, and collect the answers and files in one place.**
 
-It combines the reliable bridge infrastructure of [`uezo/dots-bridge`](https://github.com/uezo/dots-bridge) (SQLite WAL persistence, idempotency, cancellation, SSE, proactive push) with the multi-subagent orchestration of [`gulagala001/DotMCP`](https://github.com/gulagala001/DotMCP) (up to 6 parallel subagents, model/reasoning/environment directives, file transfer).
+Write tasks in a local web dashboard, or let a coding agent such as Claude Code, Cursor or Codex send them. Dot picks them up through the OpenAI Secure MCP Tunnel, so you do not need ngrok, Tailscale or an open inbound port.
 
-**Zero Tailscale, zero ngrok, and zero inbound webhooks — powered exclusively by OpenAI Secure MCP Tunnel (`tunnel-client`).**
+![Three tasks sent together: one running, one finished, and one waiting for an answer to Dot's question](docs/images/question-en.png)
 
----
+<sub>Screenshots use example data.</sub>
 
-## Disclaimer & Acceptable Use
+## What you can do
 
-- **Unofficial Project:** This is an independent, unofficial open-source community project and is **not affiliated with, endorsed by, or sponsored by OpenAI**.
-- **Standard Protocol Only:** This tool relies solely on the standard Model Context Protocol (MCP) and the official OpenAI Secure MCP Tunnel. It does not reverse-engineer private endpoints or bypass authentication.
-- **Compliance with ToS:** Intended strictly for **personal local development workflows**. Do **not** use this project to resell/proxy ChatGPT subscriptions or run excessive 24/7 automated polling loops that may violate OpenAI's Terms of Service.
-- **Security:** Never commit `tunnel-client.yaml`, `*.key`, `dot_nexus.db`, or `.nexus_store/` to any public repository.
+- **Send several tasks together.** Give each one its own thinking effort, environment, model and attachments.
 
----
+  ![Writing parallel tasks in the dashboard](docs/images/compose-en.png)
 
-## Architecture
+- **Stay in the loop.** Follow progress, answer Dot's questions, add requests or cancel, while the other tasks keep running.
+- **Get results back.** Read the final answer and download the files Dot made. Light and dark themes are included.
 
-```text
-[Local Main Agent (Claude Code / Cursor / Codex)]
-        │  (stdio MCP: dot-nexus-agent)
-        ▼
-[dot-nexus-mcp Core Server (127.0.0.1:8765, SQLite WAL + Disk Store + SSE)]
-        ▲
-        │  (Local HTTP: http://127.0.0.1:8765/dot/mcp)
-[openai/tunnel-client] ──(Outbound HTTPS 443)──▶ [OpenAI Secure MCP Tunnel] ──▶ [ChatGPT Dot]
-```
+  ![A finished task with a downloadable file, in the dark theme](docs/images/answer-dark-en.png)
 
-## Key Features (v0.2)
+The dashboard opens in English and can be switched to Korean or Chinese.
 
-- **Zero Inbound Ports / Zero Webhooks:** Binds strictly to `127.0.0.1` and uses race-free (`asyncio.Condition`) in-tunnel long-polling (`poll_tasks`).
-- **Parallel Subagent Orchestration + `wait_any`:** Dispatch up to 6 parallel Dot subagents with explicit `model`, `reasoning_effort`, and `environment` directives. `get_task_status` and `get_batch_status` wake up **immediately** as soon as any lane finishes or asks a follow-up while the other lanes keep running.
-- **Disk-Backed Artifacts:** Attached and generated files are stored on disk under `.nexus_store/` with SHA-256 metadata in SQLite so the DB stays fast and lightweight.
-- **Auto-Recovery & Pruning:** Background janitor automatically marks silent/stuck `running` tasks as `timed_out` (default: 10 min) and prunes old terminal records + artifact folders (default: 30 days).
-- **CLI Entrypoints:** Run directly with `dot-nexus-server` and `dot-nexus-agent` on both Windows and macOS/Linux.
+## Before you start
 
----
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/getting-started/installation/)
+- A ChatGPT account with Dot that can add custom MCP servers. OpenAI's [help page](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) lists **Business, Enterprise and Edu, on ChatGPT web**. Plus and Pro are not listed. In a workspace, you may need an admin's permission.
+- An OpenAI Platform account that can create tunnels
 
-## Quick Start
+Dot receives only the tasks and files you send. This project does not give Dot access to the rest of your computer.
 
-### 1. Install & Run Core Server
+## Setup
 
-**macOS / Linux:**
+### 1. Start the server
+
+macOS / Linux:
+
 ```bash
 git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
 cd dot-nexus-mcp
-
-uv venv && source .venv/bin/activate
+uv venv
 uv pip install -e .
-dot-nexus-server
+.venv/bin/dot-nexus-server
 ```
 
-**Windows (PowerShell):**
+Windows (PowerShell):
+
 ```powershell
 git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
 cd dot-nexus-mcp
-
 uv venv
-.\.venv\Scripts\Activate.ps1
 uv pip install -e .
-dot-nexus-server
+.\.venv\Scripts\dot-nexus-server.exe
 ```
 
-**Windows (Git Bash / UCRT64):**
-```bash
-git clone https://github.com/RepentAbombisnigh/dot-nexus-mcp.git
-cd dot-nexus-mcp
+Open **http://127.0.0.1:8765/** to see the dashboard. Keep the server running.
 
-uv venv && source .venv/Scripts/activate
-uv pip install -e .
-dot-nexus-server
-```
+### 2. Start the tunnel
 
-### 2. Configure OpenAI Secure MCP Tunnel
-1. Create a tunnel in **OpenAI Platform → Settings → Tunnels** and copy your `tunnel_id`.
-2. Create a Restricted API Key with **Tunnels (Read + Use)** permissions only, and save it to `~/.config/tunnel-client/runtime.key` (`chmod 600` on macOS/Linux).
-3. Create your local config and start the tunnel:
+1. Create a tunnel in [Platform → Tunnels](https://platform.openai.com/settings/organization/tunnels), link it to your ChatGPT workspace, and copy the `tunnel_id`.
+2. Create a restricted [API key](https://platform.openai.com/settings/organization/api-keys) with only **Tunnels: Read + Use**, and save it to a file outside this folder.
+3. Install `tunnel-client` from the [official releases](https://github.com/openai/tunnel-client/releases).
+4. In a second terminal, copy the example config, fill in the `tunnel_id` and key file path, then run:
+
 ```bash
 cp tunnel-client.yaml.example tunnel-client.yaml
-# Edit tunnel-client.yaml with your runtime.key path and tunnel_id
-
-# macOS: brew install openai/tools/tunnel-client
-# Windows: download tunnel-client binary from OpenAI's official release
 tunnel-client doctor --profile-file ./tunnel-client.yaml --explain
 tunnel-client run --profile-file ./tunnel-client.yaml
 ```
 
-### 3. Connect to ChatGPT Dot
-1. Go to **ChatGPT → Connectors / Plugins → Add custom MCP server**.
-2. Select **Tunnel** as the connection method and attach your `tunnel_id`.
-3. Start the worker loop in Dot:
+### 3. Add it to ChatGPT
 
-> Verify the `dot-nexus-mcp` connection using `get_current_user`, then repeatedly call `poll_tasks(channel="default", wait_seconds=25)` to receive local tasks.
-> - When multiple `new_tasks` arrive, dispatch native subagents in parallel according to each task's `model`, `reasoning_effort`, and `environment`.
-> - Read any `attached_files` via `download_attached_file`, report progress with `report_progress(idempotency_key)`, ask clarifications via `ask_followup`, upload outputs via `upload_artifact`, and always finish with `reply_to_app`.
+1. On ChatGPT web, open [chatgpt.com/plugins](https://chatgpt.com/plugins) and choose **+ → Add custom MCP server**.
+2. Under **Connection**, choose **Tunnel** and select your tunnel. This server has no login of its own, so choose no authentication.
+3. Read and accept the notice, then choose **Create as a plugin**.
 
-### 4. Register in Local Main Agent (Claude Code / Cursor)
+> [!TIP]
+> Does the form ask for a command, environment variables or passthrough? That is the desktop app's form for local MCP servers. Use the web page above instead.
+
+### 4. Ask Dot to start
+
+Paste this into your Dot chat. The dashboard also has a copy button for it.
+
+> Check the dot-nexus-mcp connection with get_current_user, then keep calling poll_tasks(channel="default", wait_seconds=25) to receive tasks.
+>
+> - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment.
+> - Read attached_files with download_attached_file and report progress with report_progress.
+> - If something is unclear, use ask_followup; the answer arrives in control_events from poll_tasks.
+> - Return files with upload_artifact and always finish with reply_to_app.
+
+The dashboard shows **Dot is waiting for tasks** once it works.
+
+## Use it from a coding agent (optional)
+
+Add this to your MCP client to let a local agent send tasks to Dot. The server from step 1 must be running.
+
 ```json
 {
   "mcpServers": {
@@ -110,3 +106,49 @@ tunnel-client run --profile-file ./tunnel-client.yaml
   }
 }
 ```
+
+Tools: `dispatch_tasks`, `get_task_status`, `get_batch_status`, `answer_followup`, `supplement_task`, `cancel_task`, `download_artifact`, `read_push_messages`.
+
+## How it works
+
+```mermaid
+flowchart LR
+    UI["Web dashboard"] <--> S["dot-nexus-server<br/>127.0.0.1:8765"]
+    AG["Claude Code / Cursor / Codex"] <--> S
+    S <--> T["tunnel-client"]
+    T -->|"outbound HTTPS"| O["OpenAI Secure MCP Tunnel"]
+    O <--> D["ChatGPT Dot"]
+```
+
+- Dot asks for work with a long poll, so new tasks arrive without a webhook.
+- Tasks are kept in SQLite (`dot_nexus.db`) and files in `.nexus_store/`, in the folder you start the server from.
+- A running task with no news for 10 minutes is marked as no response. Finished tasks are deleted after 30 days.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DOT_NEXUS_PORT` | `8765` | Server port |
+| `DOT_NEXUS_STUCK_TIMEOUT_SEC` | `600` | Silence before a running task is stopped |
+| `DOT_NEXUS_PRUNE_DAYS` | `30` | Days to keep finished tasks |
+
+If you change the port, update `tunnel-client.yaml` and set `DOT_NEXUS_BRIDGE_URL` for the agent.
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| `No module named 'mcp.server.fastmcp'` | An older install pulled in MCP 2.x. Update the repo and run `uv pip install -e .` again. |
+| `field tunnel not found` from `tunnel-client` | The config uses the old layout. Copy `tunnel-client.yaml.example` again. |
+| The tunnel is missing in ChatGPT | Link it to the right workspace, check the **Tunnels: Read + Use** role, and keep `tunnel-client` running. |
+| The dashboard says Dot is not connected | Dot's loop has stopped. Paste the step 4 text again. |
+
+## Safety and terms
+
+- Unofficial community project, not affiliated with or endorsed by OpenAI.
+- The server listens on `127.0.0.1` only and has no login. Do not expose it to a network.
+- Task text and attachments are sent to ChatGPT. Do not send secrets.
+- Never commit `tunnel-client.yaml`, key files, `dot_nexus.db` or `.nexus_store/`.
+- Made for personal use. Do not resell access or run it as a nonstop automated loop against OpenAI's terms.
+
+## Credits
+
+Builds on ideas from [uezo/dots-bridge](https://github.com/uezo/dots-bridge) (reliable messaging) and [gulagala001/DotMCP](https://github.com/gulagala001/DotMCP) (parallel subagents). Licensed under [MIT](LICENSE).

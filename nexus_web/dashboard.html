@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dot Nexus</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #eef1f4; --panel: #ffffff; --sunken: #f6f8fa; --ink: #17212b; --muted: #51606e;
+  --line: #d5dce3; --control: #7b8996;
+  --accent: #0a6658; --accent-hover: #084f45; --on-accent: #ffffff; --accent-soft: #e0f1ed;
+  --run: #1c569c; --run-bg: #e4eefa; --ask: #7d4600; --ask-bg: #fdefd3;
+  --done: #17613a; --done-bg: #e0f3e7; --stop: #51606e; --stop-bg: #e8ecf0;
+  --late: #a12a22; --late-bg: #fce8e6;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #10161c; --panel: #19212a; --sunken: #131a21; --ink: #e9eef3; --muted: #a6b3c0;
+  --line: #303c48; --control: #738292;
+  --accent: #62d2bb; --accent-hover: #86dfcc; --on-accent: #06251f; --accent-soft: #17372f;
+  --run: #93c2f8; --run-bg: #1b3149; --ask: #f7c672; --ask-bg: #3d2f13;
+  --done: #86d9a8; --done-bg: #17382a; --stop: #b4c0cb; --stop-bg: #2a3540;
+  --late: #f7a8a1; --late-bg: #45211f;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Microsoft YaHei", sans-serif; display: flex; flex-direction: column; word-break: keep-all; overflow-wrap: anywhere; }
+h1, h2, p { margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+button { cursor: pointer; border-radius: 8px; border: 1px solid var(--control); background: var(--panel); padding: 7px 14px; min-height: 40px; white-space: nowrap; }
+button:hover { background: var(--sunken); }
+button:disabled { opacity: .55; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+button.danger { color: var(--late); border-color: var(--late); }
+input, select, textarea { width: 100%; background: var(--panel); border: 1px solid var(--control); border-radius: 8px; padding: 8px 11px; min-height: 40px; }
+textarea { resize: vertical; line-height: 1.6; }
+::placeholder { color: var(--muted); opacity: 1; }
+label { display: block; }
+label > span, .label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+
+header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 18px; letter-spacing: -.01em; white-space: nowrap; }
+.presence { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
+.presence i { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--control); flex: none; }
+.presence.on { color: var(--done); font-weight: 600; } .presence.on i { background: var(--done); border-color: var(--done); }
+.presence.off { color: var(--late); font-weight: 600; } .presence.off i { border-color: var(--late); }
+.tools { margin-left: auto; display: flex; gap: 8px; }
+.tools select { width: auto; }
+
+.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 340px minmax(0, 1fr); }
+aside { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.side-top { padding: 16px; display: grid; gap: 12px; border-bottom: 1px solid var(--line); }
+#list { flex: 1; overflow: auto; padding: 8px; margin: 0; }
+.batch { border: 1px solid var(--line); border-radius: 10px; margin: 6px 0; padding: 4px; }
+.batch > p { font-size: 13px; color: var(--muted); padding: 4px 8px 2px; }
+.item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 10px; white-space: normal; }
+.item[aria-current="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+.item .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 15px; line-height: 1.45; margin-bottom: 6px; }
+.meta { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+.item[aria-current="true"] .meta { color: var(--ink); }
+.tag { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; padding: 1px 9px; border-radius: 99px; color: var(--stop); background: var(--stop-bg); white-space: nowrap; }
+.tag.running { color: var(--run); background: var(--run-bg); }
+.tag.waiting_followup { color: var(--ask); background: var(--ask-bg); }
+.tag.completed { color: var(--done); background: var(--done-bg); }
+.tag.timed_out { color: var(--late); background: var(--late-bg); }
+.empty { color: var(--muted); padding: 24px 12px; text-align: center; font-size: 15px; }
+
+main { overflow: auto; min-width: 0; }
+.page { max-width: 820px; margin: 0 auto; padding: 28px 28px 48px; }
+.page h2 { font-size: 24px; line-height: 1.35; letter-spacing: -.015em; margin-bottom: 6px; }
+.lead { color: var(--muted); margin-bottom: 22px; }
+.setup { background: var(--ask-bg); border-radius: 12px; padding: 16px 18px; margin-bottom: 22px; }
+.setup strong { color: var(--ask); }
+.setup pre { white-space: pre-wrap; font: inherit; font-size: 14px; background: var(--panel); border-radius: 8px; padding: 12px; margin: 10px 0; max-height: 170px; overflow: auto; }
+.lane { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 14px; }
+.lane-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; min-height: 32px; }
+.lane-head strong { font-size: 16px; }
+.lane-head button { min-height: 32px; padding: 3px 10px; font-size: 14px; }
+.options { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 12px; }
+.files { margin-top: 12px; }
+input[type=file] { border-style: dashed; background: var(--sunken); }
+input[type=file]::file-selector-button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--control); border-radius: 6px; padding: 2px 10px; margin-right: 10px; }
+.actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.hint { font-size: 14px; color: var(--muted); }
+.push-right { margin-left: auto; }
+
+.detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 20px; }
+.detail-head .danger { margin-left: auto; }
+#timeline { display: grid; gap: 12px; }
+.msg { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; }
+.msg > .who { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.msg time { font-weight: 400; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.msg .body { white-space: pre-wrap; }
+.msg.me { background: var(--accent-soft); border-color: transparent; margin-left: 56px; }
+.msg.progress { background: none; border: 0; padding: 0 18px; color: var(--muted); }
+.msg.progress .body { color: var(--ink); }
+.msg.ask { background: var(--ask-bg); border-color: transparent; } .msg.ask .who span { color: var(--ask); }
+.msg.final { border: 2px solid var(--done); } .msg.final .who span { color: var(--done); }
+.msg.note { background: var(--stop-bg); border-color: transparent; }
+.msg code { font-family: ui-monospace, Consolas, monospace; font-size: .92em; background: var(--sunken); border-radius: 4px; padding: 1px 5px; }
+.msg pre { background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; margin: 8px 0; white-space: pre; }
+.msg pre code { background: none; padding: 0; }
+.file { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
+.reply { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-top: 18px; }
+.reply .actions { margin-top: 10px; }
+#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--bg); border-radius: 8px; padding: 10px 18px; max-width: 90vw; z-index: 5; }
+.back { display: none; }
+@media (max-width: 800px) {
+  header { flex-wrap: wrap; gap: 6px 14px; padding: 10px 14px; }
+  .layout { display: block; overflow: auto; }
+  aside { border-right: 0; min-height: 100%; }
+  body.in-main aside, body:not(.in-main) main { display: none; }
+  .back { display: inline-block; margin-bottom: 14px; }
+  .page { padding: 16px 14px 40px; }
+  .msg.me { margin-left: 24px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Dot Nexus</h1>
+  <div class="presence" id="presence" role="status"><i></i><span></span></div>
+  <div class="tools">
+    <select id="lang"><option value="en">English</option><option value="ko">한국어</option><option value="zh">中文</option></select>
+    <button id="theme" type="button"></button>
+  </div>
+</header>
+<div class="layout">
+  <aside>
+    <div class="side-top">
+      <button class="primary" id="new" type="button" data-t="newTask"></button>
+      <select id="filter">
+        <option value="all" data-t="fAll"></option><option value="open" data-t="fOpen"></option>
+        <option value="waiting_followup" data-t="fAsk"></option><option value="closed" data-t="fClosed"></option>
+      </select>
+    </div>
+    <nav id="list"></nav>
+  </aside>
+  <main>
+    <section class="page" id="compose">
+      <button class="back" type="button" data-t="back"></button>
+      <h2 data-t="composeTitle"></h2>
+      <p class="lead" data-t="composeLead"></p>
+      <div class="setup" id="setup" hidden>
+        <strong data-t="setupTitle"></strong>
+        <p data-t="setupLead"></p>
+        <pre id="starter" tabindex="0"></pre>
+        <button type="button" id="copy" data-t="copy"></button>
+      </div>
+      <form id="form">
+        <div id="lanes"></div>
+        <div class="actions">
+          <button type="button" id="add" data-t="addLane"></button>
+          <span class="hint push-right" data-t="sendHint"></span>
+          <button class="primary" id="send" data-t="send"></button>
+        </div>
+      </form>
+    </section>
+    <section class="page" id="detail" hidden>
+      <button class="back" type="button" data-t="back"></button>
+      <h2 id="d-title"></h2>
+      <div class="detail-head"><span id="d-tag"></span><span class="hint" id="d-meta"></span>
+        <button class="danger" id="cancel" type="button" data-t="cancel"></button></div>
+      <div id="timeline"></div>
+      <form class="reply" id="reply">
+        <label><span id="reply-label"></span><textarea id="reply-text" rows="3" required></textarea></label>
+        <div class="actions"><span class="hint" data-t="sendHint"></span><button class="primary push-right" data-t="reply"></button></div>
+      </form>
+    </section>
+  </main>
+</div>
+<div id="toast" role="alert" hidden></div>
+<script>
+const T = {
+ ko: { newTask:"새 작업 보내기", fAll:"모든 작업", fOpen:"진행 중", fAsk:"내 답변이 필요한 작업", fClosed:"끝난 작업", back:"← 작업 목록",
+  composeTitle:"Dot에게 무엇을 맡길까요?", composeLead:"작업을 나눠 적으면 Dot이 최대 6개까지 동시에 처리합니다.",
+  setupTitle:"Dot이 아직 작업을 받고 있지 않습니다", setupLead:"아래 문장을 ChatGPT의 Dot 대화창에 붙여넣으세요. 먼저 보낸 작업은 Dot이 연결될 때까지 대기합니다.",
+  copy:"문장 복사", copied:"복사했습니다", addLane:"+ 동시에 할 작업 추가", send:"Dot에게 보내기", sendHint:"Ctrl + Enter로 보내기", lane:"작업", remove:"빼기",
+  prompt:"할 일", promptPh:"예: 이 CSV를 분석해서 이상한 값을 찾고 표로 정리해줘", name:"이름 (선택)", effort:"생각하는 정도", env:"작업 환경", model:"모델", files:"첨부 파일 (선택)",
+  low:"가볍게", medium:"보통", high:"깊게", xhigh:"아주 깊게", auto:"Dot이 선택", local:"로컬", cloud_computer:"클라우드 컴퓨터", cloud_browser:"클라우드 브라우저", pure_reasoning:"추론만",
+  queued:"대기 중", running:"진행 중", waiting_followup:"답변 필요", completed:"완료", cancelled:"취소됨", timed_out:"응답 없음",
+  on:"Dot이 작업을 기다리는 중", seen:"Dot 연결됨", off:"Dot 연결 안 됨", down:"서버에 연결할 수 없음", batch:n=>`동시에 보낸 작업 ${n}개`,
+  emptyAll:"보낸 작업이 없습니다. 첫 작업을 보내보세요.", emptyFilter:"여기에 해당하는 작업이 없습니다.",
+  me:"나", dot:"Dot", progress:"진행 상황", asks:"Dot의 질문", final:"Dot의 답변", added:"추가 요청", answered:"내 답변", wasCancelled:"작업을 취소했습니다", wasTimeout:"Dot의 소식이 오래 없어 작업을 멈췄습니다. 새 작업으로 다시 보내보세요.",
+  fileFrom:"Dot이 만든 파일", fileTo:"첨부한 파일", download:"내려받기", cancel:"작업 취소", cancelAsk:"이 작업을 취소할까요? Dot에게도 중단하라고 전달됩니다.",
+  replyAsk:"Dot의 질문에 답하기", replyAdd:"Dot에게 추가로 요청하기", reply:"보내기", sent:"Dot에게 보냈습니다", fail:"처리하지 못했습니다: ", dark:"어두운 화면", light:"밝은 화면", langLabel:"언어", filterLabel:"작업 걸러 보기", listLabel:"작업 목록",
+  starter:`dot-nexus-mcp 연결을 get_current_user로 확인하고, channel="default"로 poll_tasks(wait_seconds=25)를 반복 호출해 작업을 받아줘.
+- new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해.
+- attached_files가 있으면 download_attached_file로 읽고, 진행 상황은 report_progress로 보고해.
+- 확인할 것이 있으면 ask_followup으로 묻고, 답은 poll_tasks의 control_events로 받아.
+- 결과 파일은 upload_artifact, 최종 답변은 reply_to_app으로 보내줘.` },
+ en: { newTask:"New task", fAll:"All tasks", fOpen:"In progress", fAsk:"Needs my answer", fClosed:"Finished", back:"← All tasks",
+  composeTitle:"What should Dot work on?", composeLead:"Split the work into tasks and Dot runs up to 6 at the same time.",
+  setupTitle:"Dot is not picking up tasks yet", setupLead:"Paste this into your Dot chat in ChatGPT. Tasks you send now wait until Dot connects.",
+  copy:"Copy text", copied:"Copied", addLane:"+ Add a parallel task", send:"Send to Dot", sendHint:"Ctrl + Enter to send", lane:"Task", remove:"Remove",
+  prompt:"What to do", promptPh:"e.g. Analyze this CSV, find odd values and list them in a table", name:"Name (optional)", effort:"Thinking effort", env:"Environment", model:"Model", files:"Attachments (optional)",
+  low:"Light", medium:"Normal", high:"Deep", xhigh:"Very deep", auto:"Let Dot choose", local:"Local", cloud_computer:"Cloud computer", cloud_browser:"Cloud browser", pure_reasoning:"Reasoning only",
+  queued:"Queued", running:"Running", waiting_followup:"Needs answer", completed:"Done", cancelled:"Cancelled", timed_out:"No response",
+  on:"Dot is waiting for tasks", seen:"Dot is connected", off:"Dot is not connected", down:"Cannot reach the server", batch:n=>`${n} tasks sent together`,
+  emptyAll:"No tasks yet. Send your first one.", emptyFilter:"No tasks match this filter.",
+  me:"You", dot:"Dot", progress:"Progress", asks:"Question from Dot", final:"Answer from Dot", added:"Added request", answered:"Your answer", wasCancelled:"Task cancelled", wasTimeout:"Dot went quiet for too long, so this task was stopped. Send it again as a new task.",
+  fileFrom:"File from Dot", fileTo:"Attached file", download:"Download", cancel:"Cancel task", cancelAsk:"Cancel this task? Dot will be told to stop.",
+  replyAsk:"Answer Dot's question", replyAdd:"Add a request for Dot", reply:"Send", sent:"Sent to Dot", fail:"That did not work: ", dark:"Dark mode", light:"Light mode", langLabel:"Language", filterLabel:"Filter tasks", listLabel:"Tasks",
+  starter:`Check the dot-nexus-mcp connection with get_current_user, then keep calling poll_tasks(channel="default", wait_seconds=25) to receive tasks.
+- When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment.
+- Read attached_files with download_attached_file and report progress with report_progress.
+- If something is unclear, use ask_followup; the answer arrives in control_events from poll_tasks.
+- Return files with upload_artifact and always finish with reply_to_app.` },
+ zh: { newTask:"发送新任务", fAll:"全部任务", fOpen:"进行中", fAsk:"需要我回答", fClosed:"已结束", back:"← 任务列表",
+  composeTitle:"想让 Dot 做什么？", composeLead:"把工作拆成多个任务，Dot 最多可同时处理 6 个。",
+  setupTitle:"Dot 还没有开始接收任务", setupLead:"请把下面这段话粘贴到 ChatGPT 的 Dot 对话中。现在发送的任务会排队，直到 Dot 连接。",
+  copy:"复制文字", copied:"已复制", addLane:"+ 添加并行任务", send:"发送给 Dot", sendHint:"Ctrl + Enter 发送", lane:"任务", remove:"移除",
+  prompt:"任务内容", promptPh:"例如：分析这个 CSV，找出异常值并整理成表格", name:"名称（可选）", effort:"思考强度", env:"运行环境", model:"模型", files:"附件（可选）",
+  low:"轻度", medium:"标准", high:"深入", xhigh:"非常深入", auto:"由 Dot 选择", local:"本地", cloud_computer:"云电脑", cloud_browser:"云端浏览器", pure_reasoning:"仅推理",
+  queued:"排队中", running:"进行中", waiting_followup:"等待回答", completed:"已完成", cancelled:"已取消", timed_out:"无响应",
+  on:"Dot 正在等待任务", seen:"Dot 已连接", off:"Dot 未连接", down:"无法连接服务器", batch:n=>`同时发送的 ${n} 个任务`,
+  emptyAll:"还没有任务，发送第一个吧。", emptyFilter:"没有符合条件的任务。",
+  me:"我", dot:"Dot", progress:"进度", asks:"Dot 的提问", final:"Dot 的回答", added:"补充要求", answered:"我的回答", wasCancelled:"任务已取消", wasTimeout:"Dot 长时间没有消息，任务已停止。请作为新任务重新发送。",
+  fileFrom:"Dot 生成的文件", fileTo:"已附加的文件", download:"下载", cancel:"取消任务", cancelAsk:"要取消这个任务吗？Dot 也会收到停止通知。",
+  replyAsk:"回答 Dot 的提问", replyAdd:"向 Dot 补充要求", reply:"发送", sent:"已发送给 Dot", fail:"操作失败：", dark:"深色模式", light:"浅色模式", langLabel:"语言", filterLabel:"筛选任务", listLabel:"任务列表",
+  starter:`请先用 get_current_user 确认 dot-nexus-mcp 连接，然后循环调用 poll_tasks(channel="default", wait_seconds=25) 接收任务。
+- 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。
+- 有 attached_files 时用 download_attached_file 读取，用 report_progress 汇报进度。
+- 需要确认时用 ask_followup 提问，回答会通过 poll_tasks 的 control_events 返回。
+- 结果文件用 upload_artifact 上传，最终回答用 reply_to_app 返回。` }
+};
+const ICON = { queued:"○", running:"▶", waiting_followup:"?", completed:"✓", cancelled:"–", timed_out:"!" };
+const OPEN = ["queued", "running", "waiting_followup"];
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const saved = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+
+let lang = saved.get("nexus.lang");
+if (!(lang in T)) lang = "en"; // English unless the user picked another language
+let tasks = [], current = null, status = null, detailKey = "", listKey = "", toastTimer;
+const t = k => T[lang][k];
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(typeof e.detail === "string" ? e.detail : `HTTP ${r.status}`); }
+  return r.json();
+}
+function toast(text) { $("toast").textContent = text; $("toast").hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").hidden = true, 3500); }
+const attempt = async fn => { try { await fn(); } catch (e) { toast(t("fail") + e.message); } };
+
+function tag(s) { const n = el("span", "tag " + s); const i = el("span", "", ICON[s]); i.setAttribute("aria-hidden", "true"); n.append(i, t(s)); return n; }
+function when(sec) {
+  const d = new Date(sec * 1000), today = new Date().toDateString() === d.toDateString();
+  return d.toLocaleString(lang, today ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+const titleOf = x => x.prompt.trim().split("\n")[0];
+const laneOf = x => /^lane-\d+$/.test(x.lane_id || "") ? "" : x.lane_id;
+
+/* Formats code and bold using DOM nodes only, so replies can never inject HTML. */
+function rich(text) {
+  const body = el("div", "body");
+  text.split(/\n?```[^\n]*\n([\s\S]*?)```\n?/g).forEach((part, i) => {
+    if (i % 2) { const pre = el("pre"); pre.append(el("code", "", part.replace(/\n$/, ""))); body.append(pre); return; }
+    part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g).forEach(s => {
+      if (/^`.+`$/.test(s)) body.append(el("code", "", s.slice(1, -1)));
+      else if (/^\*\*.+\*\*$/.test(s)) body.append(el("strong", "", s.slice(2, -2)));
+      else body.append(s);
+    });
+  });
+  return body;
+}
+
+/* ---------- composer ---------- */
+function addLane() {
+  const box = el("div", "lane"), head = el("div", "lane-head"), remove = el("button", "", t("remove"));
+  remove.type = "button"; remove.dataset.t = "remove"; remove.onclick = () => { box.remove(); numberLanes(); };
+  head.append(el("strong"), remove);
+  const field = (key, input, name) => {
+    const l = el("label"), s = el("span", "", t(key)); s.dataset.t = key; input.name = name; l.append(s, input); return l;
+  };
+  const select = (opts, value) => {
+    const s = el("select"); opts.forEach(o => { const x = el("option", "", t(o)); x.value = o; x.dataset.t = o; s.append(x); }); s.value = value; return s;
+  };
+  const prompt = el("textarea"); prompt.rows = 4; prompt.required = true; prompt.placeholder = t("promptPh");
+  const model = el("input"); model.value = "auto";
+  const files = el("input"); files.type = "file"; files.multiple = true;
+  const options = el("div", "options");
+  options.append(field("name", el("input"), "lane"), field("effort", select(["low", "medium", "high", "xhigh"], "medium"), "effort"),
+    field("env", select(["auto", "local", "cloud_computer", "cloud_browser", "pure_reasoning"], "auto"), "env"), field("model", model, "model"));
+  const fileField = field("files", files, "files"); fileField.className = "files";
+  box.append(head, field("prompt", prompt, "prompt"), options, fileField);
+  $("lanes").append(box); numberLanes(); return prompt;
+}
+function numberLanes() {
+  const all = [...$("lanes").children];
+  all.forEach((b, i) => { b.querySelector("strong").textContent = `${t("lane")} ${i + 1}`; b.querySelector(".lane-head").hidden = all.length === 1; });
+  $("add").disabled = all.length >= 6;
+}
+const toB64 = file => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1] || ""); r.onerror = () => no(r.error); r.readAsDataURL(file); });
+
+$("form").onsubmit = async e => {
+  e.preventDefault(); $("send").disabled = true;
+  await attempt(async () => {
+    const specs = await Promise.all([...$("lanes").children].map(async b => {
+      const v = n => b.querySelector(`[name=${n}]`);
+      return { prompt: v("prompt").value, lane_id: v("lane").value.trim() || null, model: v("model").value.trim() || "auto",
+        reasoning_effort: v("effort").value, environment: v("env").value,
+        files: await Promise.all([...v("files").files].map(async f => ({ filename: f.name, content_b64: await toB64(f) }))) };
+    }));
+    const r = await api("/api/tasks/dispatch", { tasks: specs });
+    $("lanes").replaceChildren(); addLane(); toast(t("sent"));
+    await refresh(); open(r.tasks[0].task_id);
+  });
+  $("send").disabled = false;
+};
+
+/* ---------- list and detail ---------- */
+function renderList() {
+  const f = $("filter").value;
+  const shown = tasks.filter(x => f === "all" || (f === "open" ? OPEN.includes(x.status) : f === "closed" ? !OPEN.includes(x.status) : x.status === f));
+  const key = JSON.stringify([lang, f, current, shown]); if (key === listKey) return; listKey = key;
+  const focused = document.activeElement?.dataset?.id, groups = new Map();
+  shown.forEach(x => groups.set(x.batch_id, [...(groups.get(x.batch_id) || []), x]));
+  const out = [...groups.values()].map(g => {
+    const items = g.map(x => {
+      const b = el("button", "item"); b.type = "button"; b.dataset.id = x.task_id; b.onclick = () => open(x.task_id);
+      if (x.task_id === current) b.setAttribute("aria-current", "true");
+      const m = el("span", "meta"); m.append(tag(x.status)); if (laneOf(x)) m.append(el("span", "", laneOf(x))); m.append(el("span", "", when(x.created_at)));
+      b.append(el("span", "title", titleOf(x)), m); return b;
+    });
+    if (g.length === 1) return items[0];
+    const box = el("div", "batch"); box.append(el("p", "", t("batch")(g.length)), ...items); return box;
+  });
+  $("list").replaceChildren(...(out.length ? out : [el("p", "empty", t(tasks.length ? "emptyFilter" : "emptyAll"))]));
+  if (focused) $("list").querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+function message(cls, who, time, body) {
+  const m = el("article", "msg " + cls), h = el("div", "who"); h.append(el("span", "", who), el("time", "", when(time))); m.append(h);
+  if (body) m.append(typeof body === "string" ? rich(body) : body); return m;
+}
+async function renderDetail() {
+  if (!current) return;
+  const id = current, d = await api("/api/tasks/" + id); if (id !== current) return;
+  const key = JSON.stringify([lang, d]); if (key === detailKey) return; detailKey = key;
+  $("d-title").textContent = laneOf(d) || titleOf(d); $("d-tag").replaceChildren(tag(d.status));
+  $("d-meta").textContent = [`${t("effort")}: ${t(d.reasoning_effort) || d.reasoning_effort}`, `${t("env")}: ${t(d.environment) || d.environment}`, `${t("model")}: ${d.model === "auto" ? t("auto") : d.model}`].join(" · ");
+  $("cancel").hidden = $("reply").hidden = !OPEN.includes(d.status);
+  $("reply-label").textContent = t(d.status === "waiting_followup" ? "replyAsk" : "replyAdd"); $("reply").dataset.mode = d.status === "waiting_followup" ? "answer" : "supplement";
+  const rows = [[d.created_at, message("me", t("me"), d.created_at, d.prompt)]];
+  for (const e of d.events) {
+    const p = e.payload, at = e.created_at;
+    const m = { progress: () => message("progress", t("progress"), at, p.message), followup_question: () => message("ask", t("asks"), at, p.question),
+      followup_answer: () => message("me", t("answered"), at, p.answer), supplement: () => message("me", t("added"), at, p.instruction),
+      final_answer: () => message("final", t("final"), at, p.final_answer), cancel_request: () => message("note", t("wasCancelled"), at, p.reason), timed_out: () => message("note", t("wasTimeout"), at) }[e.event_type];
+    if (m) rows.push([at, m()]);
+  }
+  for (const a of d.artifacts) {
+    const line = el("div", "file"); line.append(el("strong", "", a.filename));
+    const size = a.size_bytes < 1024 ? `${a.size_bytes} B` : a.size_bytes < 1048576 ? `${(a.size_bytes / 1024).toFixed(1)} KB` : `${(a.size_bytes / 1048576).toFixed(1)} MB`;
+    line.append(el("span", "hint", size));
+    if (a.direction === "from_dot") { const b = el("button", "push-right", t("download")); b.type = "button"; b.onclick = () => attempt(() => download(d.task_id, a.filename)); line.append(b); }
+    rows.push([a.created_at, message(a.direction === "from_dot" ? "" : "me", t(a.direction === "from_dot" ? "fileFrom" : "fileTo"), a.created_at, line)]);
+  }
+  const main = document.querySelector("main"), atEnd = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+  $("timeline").replaceChildren(...rows.sort((a, b) => a[0] - b[0]).map(r => r[1]));
+  if (atEnd) main.scrollTop = main.scrollHeight;
+}
+async function download(id, name) {
+  const a = await api(`/api/tasks/${id}/artifacts/${encodeURIComponent(name)}`);
+  const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(a.content_b64), c => c.charCodeAt(0))], { type: "application/octet-stream" }));
+  const link = el("a"); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function open(id) {
+  if (id !== current) { $("reply-text").value = ""; detailKey = ""; $("timeline").replaceChildren(); }
+  current = id; $("compose").hidden = !!id; $("detail").hidden = !id; document.body.classList.add("in-main");
+  document.querySelector("main").scrollTop = 0; renderList(); if (id) attempt(renderDetail);
+}
+$("new").onclick = () => { open(null); $("lanes").querySelector("textarea").focus(); };
+document.querySelectorAll(".back").forEach(b => b.onclick = () => document.body.classList.remove("in-main"));
+$("filter").onchange = renderList;
+$("add").onclick = () => addLane().focus();
+$("cancel").onclick = () => confirm(t("cancelAsk")) && attempt(async () => { await api(`/api/tasks/${current}/cancel`, {}); await refresh(); });
+$("reply").onsubmit = e => { e.preventDefault(); attempt(async () => {
+  await api(`/api/tasks/${current}/${$("reply").dataset.mode}`, { text: $("reply-text").value }); $("reply-text").value = ""; toast(t("sent")); await refresh(); }); };
+document.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.target.form) { e.preventDefault(); e.target.form.requestSubmit(); } });
+$("copy").onclick = () => attempt(async () => { await navigator.clipboard.writeText(t("starter")); toast(t("copied")); });
+
+/* ---------- status, language, theme ---------- */
+function renderStatus() {
+  const s = status, live = s && (s.dot_waiting || (s.dot_seconds_since_seen ?? Infinity) < 90);
+  $("presence").className = "presence " + (live ? "on" : "off");
+  const text = !s ? t("down") : s.dot_waiting ? t("on") : live ? t("seen") : t("off"), span = $("presence").lastElementChild;
+  if (span.textContent !== text) span.textContent = text;
+  $("setup").hidden = !s || live;
+}
+async function refresh() {
+  try { [status, { tasks }] = await Promise.all([api("/api/status"), api("/api/tasks")]); renderList(); await renderDetail(); }
+  catch { status = null; }
+  renderStatus();
+}
+function setLang(l) {
+  lang = l; saved.set("nexus.lang", l); document.documentElement.lang = l; $("lang").value = l;
+  document.querySelectorAll("[data-t]").forEach(n => n.textContent = t(n.dataset.t));
+  document.querySelectorAll("[name=prompt]").forEach(n => n.placeholder = t("promptPh"));
+  $("starter").textContent = t("starter"); $("lang").setAttribute("aria-label", t("langLabel")); $("filter").setAttribute("aria-label", t("filterLabel")); $("list").setAttribute("aria-label", t("listLabel"));
+  numberLanes(); setTheme(document.documentElement.dataset.theme); renderList(); renderStatus(); attempt(renderDetail);
+}
+function setTheme(v) { document.documentElement.dataset.theme = v; $("theme").textContent = t(v === "dark" ? "light" : "dark"); }
+$("theme").onclick = () => { const v = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; saved.set("nexus.theme", v); setTheme(v); };
+$("lang").onchange = e => setLang(e.target.value);
+
+setTheme(saved.get("nexus.theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+addLane(); setLang(lang); refresh(); setInterval(refresh, 5000);
+let queued; new EventSource("/api/events").onmessage = () => { clearTimeout(queued); queued = setTimeout(refresh, 80); };
+</script>
+</body>
+</html>

@@ -1,13 +1,19 @@
+# Copy to tunnel-client.yaml (git-ignored) and fill in the two marked values.
+config_version: 1
+
 control_plane:
-  # OpenAI Platform Restricted API Key (Tunnels: Read + Use only)
-  # macOS/Linux example: file:/Users/YOUR_USER/.config/tunnel-client/runtime.key
-  # Windows example:     file:C:/Users/YOUR_USER/.config/tunnel-client/runtime.key
+  # 1) Tunnel ID from https://platform.openai.com/settings/organization/tunnels
+  tunnel_id: tunnel_YOUR_TUNNEL_ID_HERE
+  # 2) Path to a file holding a restricted API key (Tunnels: Read + Use only)
+  # macOS/Linux: file:/Users/YOUR_USER/.config/tunnel-client/runtime.key
+  # Windows:     file:C:/Users/YOUR_USER/.config/tunnel-client/runtime.key
+  #              (Notepad may save it as runtime.key.txt; use the real file name)
   api_key: file:/path/to/your/runtime.key
 
-tunnel:
-  # Tunnel ID from OpenAI Platform > Settings > Tunnels
-  id: tunnel_YOUR_TUNNEL_ID_HERE
+health:
+  listen_addr: 127.0.0.1:8080
 
 mcp:
   server_urls:
-    - url: http://127.0.0.1:8765/dot/mcp
+    - channel: main
+      url: http://127.0.0.1:8765/dot/mcp
