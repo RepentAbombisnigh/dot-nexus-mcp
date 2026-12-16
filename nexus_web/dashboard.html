@@ -55,6 +55,11 @@ header h1 { font-size: 18px; letter-spacing: -.01em; white-space: nowrap; }
 aside { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .side-top { padding: 16px; display: grid; gap: 12px; border-bottom: 1px solid var(--line); }
 #list { flex: 1; overflow: auto; padding: 8px; margin: 0; }
+.batch.team { border-top: 3px solid var(--accent); }
+.team summary { cursor:pointer; font-size:13px; color:var(--muted); padding:9px; }
+.team details .item { border-left:2px solid var(--line); padding-left:16px; }
+.item .activity { font-size:13px; margin:6px 0 0; overflow-wrap:anywhere; }
+#steering { margin-bottom:12px; }
 .batch { border: 1px solid var(--line); border-radius: 10px; margin: 6px 0; padding: 4px; }
 .batch > p { font-size: 13px; color: var(--muted); padding: 4px 8px 2px; }
 .item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 10px; white-space: normal; }
@@ -170,6 +175,8 @@ input[type=file]::file-selector-button { font: inherit; color: var(--ink); backg
         <button class="danger" id="cancel" type="button" data-t="cancel"></button></div>
       <div id="timeline"></div>
       <form class="reply" id="reply">
+        <label id="steering"><select id="priority"><option value="immediate" data-t="immediate"></option><option value="queued" data-t="queuedMode"></option></select>
+          <span class="hint" data-t="modeHint"></span></label>
         <label><span id="reply-label"></span><textarea id="reply-text" rows="3" required></textarea></label>
         <div class="actions"><span class="hint" data-t="sendHint"></span><button class="primary push-right" data-t="reply"></button></div>
       </form>
@@ -179,12 +186,13 @@ input[type=file]::file-selector-button { font: inherit; color: var(--ink); backg
 <div id="toast" role="alert" hidden></div>
 <script>
 const T = {
- ko: { newTask:"새 작업 보내기", fAll:"모든 작업", fOpen:"진행 중", fAsk:"내 답변이 필요한 작업", fClosed:"끝난 작업", back:"← 작업 목록",
+ ko: { mode:"작업 방식", single:"일반 작업", leaderMode:"리더 만들기", leader:"리더", worker:"워커", active:"활성 워커", history:"워커 기록", immediate:"즉시 개입", queuedMode:"대기열에 추가", pending:"전달 대기", delivered:"Dot에 전달", modeHint:"다음 확인 때 우선 전달하거나 현재 단계가 끝난 뒤 순서대로 전달합니다.",
+  newTask:"새 작업 보내기", fAll:"모든 작업", fOpen:"진행 중", fAsk:"내 답변이 필요한 작업", fClosed:"끝난 작업", back:"← 작업 목록",
   composeTitle:"Dot에게 무엇을 맡길까요?", composeLead:"작업을 나눠 적으면 Dot이 최대 6개까지 동시에 처리합니다.",
   setupTitle:"Dot이 아직 작업을 받고 있지 않습니다", setupLead:"아래 문장을 ChatGPT의 Dot 대화창에 붙여넣으세요. 먼저 보낸 작업은 Dot이 연결될 때까지 대기합니다.",
   copy:"문장 복사", copied:"복사했습니다", addLane:"+ 동시에 할 작업 추가", send:"Dot에게 보내기", sendHint:"Ctrl + Enter로 보내기", lane:"작업", remove:"빼기",
   prompt:"할 일", promptPh:"예: 이 CSV를 분석해서 이상한 값을 찾고 표로 정리해줘", name:"이름 (선택)", effort:"추론 정도", env:"작업 환경", model:"모델", files:"첨부 파일 (선택)",
-  low:"Light", medium:"Medium", high:"High", xhigh:"Extra High", max:"Max", ultra:"Ultra", requested:"요청", used:"사용", otherModel:"직접 입력…", modelPh:"모델 ID", auto:"Dot이 선택", local:"연결된 내 컴퓨터", cloud_computer:"클라우드 컴퓨터", cloud_browser:"클라우드 브라우저", pure_reasoning:"추론만",
+  low:"Light", medium:"Medium", high:"High", xhigh:"Extra High", max:"Max", ultra:"Ultra", persistent:"Persistent", requested:"요청", used:"사용", otherModel:"직접 입력…", modelPh:"모델 ID", auto:"Dot이 선택", local:"연결된 내 컴퓨터", cloud_computer:"클라우드 컴퓨터", cloud_browser:"클라우드 브라우저", pure_reasoning:"추론만",
   queued:"대기 중", running:"진행 중", waiting_followup:"답변 필요", completed:"완료", cancelled:"취소됨", timed_out:"응답 없음",
   on:"Dot이 작업을 기다리는 중", seen:"Dot 연결됨", off:"Dot 연결 안 됨", down:"서버에 연결할 수 없음", batch:n=>`동시에 보낸 작업 ${n}개`,
   emptyAll:"보낸 작업이 없습니다. 첫 작업을 보내보세요.", emptyFilter:"여기에 해당하는 작업이 없습니다.",
@@ -192,17 +200,19 @@ const T = {
   fileFrom:"Dot이 만든 파일", fileTo:"첨부한 파일", download:"내려받기", cancel:"작업 취소", cancelAsk:"이 작업을 취소할까요? Dot에게도 중단하라고 전달됩니다.",
   replyAsk:"Dot의 질문에 답하기", replyAdd:"Dot에게 추가로 요청하기", reply:"보내기", sent:"Dot에게 보냈습니다", fail:"처리하지 못했습니다: ", dark:"어두운 화면", light:"밝은 화면", langLabel:"언어", filterLabel:"작업 걸러 보기", listLabel:"작업 목록",
   starter:`dot-nexus-mcp 연결을 get_current_user로 확인하고, channel="default"로 poll_tasks(wait_seconds=25)를 반복 호출해 작업을 받아줘.
+- 리더는 orchestration에 따라 실제 워커를 만들 때마다 register_worker로 등록해. steering을 따르고 단계마다 check_controls(step_complete=true)를 호출해. 지시는 즉시 report_progress로 확인해 줘.
 - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.
 - report_progress와 reply_to_app에는 실제로 쓴 모델과 추론 정도를 used_model, used_effort로 적어줘. 모르면 추측하지 말고 비워둬.
 - attached_files가 있으면 download_attached_file로 읽고, 진행 상황은 report_progress로 보고해.
 - 확인할 것이 있으면 ask_followup으로 묻고, 답은 poll_tasks의 control_events로 받아.
 - 결과 파일은 upload_artifact, 최종 답변은 reply_to_app으로 보내줘.` },
- en: { newTask:"New task", fAll:"All tasks", fOpen:"In progress", fAsk:"Needs my answer", fClosed:"Finished", back:"← All tasks",
+ en: { mode:"Mode", single:"Single task", leaderMode:"Create leader", leader:"Leader", worker:"Worker", active:"Active workers", history:"Worker history", immediate:"Intervene now", queuedMode:"Add to queue", pending:"Pending", delivered:"Delivered to Dot", modeHint:"Prioritize at the next check or queue for the end of the step.",
+  newTask:"New task", fAll:"All tasks", fOpen:"In progress", fAsk:"Needs my answer", fClosed:"Finished", back:"← All tasks",
   composeTitle:"What should Dot work on?", composeLead:"Split the work into tasks and Dot runs up to 6 at the same time.",
   setupTitle:"Dot is not picking up tasks yet", setupLead:"Paste this into your Dot chat in ChatGPT. Tasks you send now wait until Dot connects.",
   copy:"Copy text", copied:"Copied", addLane:"+ Add a parallel task", send:"Send to Dot", sendHint:"Ctrl + Enter to send", lane:"Task", remove:"Remove",
   prompt:"What to do", promptPh:"e.g. Analyze this CSV, find odd values and list them in a table", name:"Name (optional)", effort:"Thinking effort", env:"Environment", model:"Model", files:"Attachments (optional)",
-  low:"Light", medium:"Medium", high:"High", xhigh:"Extra High", max:"Max", ultra:"Ultra", requested:"Requested", used:"Used", otherModel:"Other model…", modelPh:"Model ID", auto:"Let Dot choose", local:"My connected computer", cloud_computer:"Cloud computer", cloud_browser:"Cloud browser", pure_reasoning:"Reasoning only",
+  low:"Light", medium:"Medium", high:"High", xhigh:"Extra High", max:"Max", ultra:"Ultra", persistent:"Persistent", requested:"Requested", used:"Used", otherModel:"Other model…", modelPh:"Model ID", auto:"Let Dot choose", local:"My connected computer", cloud_computer:"Cloud computer", cloud_browser:"Cloud browser", pure_reasoning:"Reasoning only",
   queued:"Queued", running:"Running", waiting_followup:"Needs answer", completed:"Done", cancelled:"Cancelled", timed_out:"No response",
   on:"Dot is waiting for tasks", seen:"Dot is connected", off:"Dot is not connected", down:"Cannot reach the server", batch:n=>`${n} tasks sent together`,
   emptyAll:"No tasks yet. Send your first one.", emptyFilter:"No tasks match this filter.",
@@ -210,17 +220,19 @@ const T = {
   fileFrom:"File from Dot", fileTo:"Attached file", download:"Download", cancel:"Cancel task", cancelAsk:"Cancel this task? Dot will be told to stop.",
   replyAsk:"Answer Dot's question", replyAdd:"Add a request for Dot", reply:"Send", sent:"Sent to Dot", fail:"That did not work: ", dark:"Dark mode", light:"Light mode", langLabel:"Language", filterLabel:"Filter tasks", listLabel:"Tasks",
   starter:`Check the dot-nexus-mcp connection with get_current_user, then keep calling poll_tasks(channel="default", wait_seconds=25) to receive tasks.
+- Follow orchestration and steering. Register each spawned worker with register_worker. Call check_controls(step_complete=true) after each step and acknowledge instructions via report_progress.
 - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 - In report_progress and reply_to_app, give the model and effort actually used as used_model and used_effort. If you do not know, leave them out instead of guessing.
 - Read attached_files with download_attached_file and report progress with report_progress.
 - If something is unclear, use ask_followup; the answer arrives in control_events from poll_tasks.
 - Return files with upload_artifact and always finish with reply_to_app.` },
- zh: { newTask:"发送新任务", fAll:"全部任务", fOpen:"进行中", fAsk:"需要我回答", fClosed:"已结束", back:"← 任务列表",
+ zh: { mode:"任务模式", single:"普通任务", leaderMode:"创建组长", leader:"组长", worker:"成员", active:"活跃成员", history:"成员历史", immediate:"立即介入", queuedMode:"加入队列", pending:"等待传递", delivered:"已传给 Dot", modeHint:"下次检查时优先传递，或在当前步骤结束后按顺序传递。",
+  newTask:"发送新任务", fAll:"全部任务", fOpen:"进行中", fAsk:"需要我回答", fClosed:"已结束", back:"← 任务列表",
   composeTitle:"想让 Dot 做什么？", composeLead:"把工作拆成多个任务，Dot 最多可同时处理 6 个。",
   setupTitle:"Dot 还没有开始接收任务", setupLead:"请把下面这段话粘贴到 ChatGPT 的 Dot 对话中。现在发送的任务会排队，直到 Dot 连接。",
   copy:"复制文字", copied:"已复制", addLane:"+ 添加并行任务", send:"发送给 Dot", sendHint:"Ctrl + Enter 发送", lane:"任务", remove:"移除",
   prompt:"任务内容", promptPh:"例如：分析这个 CSV，找出异常值并整理成表格", name:"名称（可选）", effort:"思考强度", env:"运行环境", model:"模型", files:"附件（可选）",
-  low:"Light", medium:"Medium", high:"High", xhigh:"Extra High", max:"Max", ultra:"Ultra", requested:"请求", used:"使用", otherModel:"其他模型…", modelPh:"模型 ID", auto:"由 Dot 选择", local:"已连接的我的电脑", cloud_computer:"云电脑", cloud_browser:"云端浏览器", pure_reasoning:"仅推理",
+  low:"Light", medium:"Medium", high:"High", xhigh:"Extra High", max:"Max", ultra:"Ultra", persistent:"Persistent", requested:"请求", used:"使用", otherModel:"其他模型…", modelPh:"模型 ID", auto:"由 Dot 选择", local:"已连接的我的电脑", cloud_computer:"云电脑", cloud_browser:"云端浏览器", pure_reasoning:"仅推理",
   queued:"排队中", running:"进行中", waiting_followup:"等待回答", completed:"已完成", cancelled:"已取消", timed_out:"无响应",
   on:"Dot 正在等待任务", seen:"Dot 已连接", off:"Dot 未连接", down:"无法连接服务器", batch:n=>`同时发送的 ${n} 个任务`,
   emptyAll:"还没有任务，发送第一个吧。", emptyFilter:"没有符合条件的任务。",
@@ -228,6 +240,7 @@ const T = {
   fileFrom:"Dot 生成的文件", fileTo:"已附加的文件", download:"下载", cancel:"取消任务", cancelAsk:"要取消这个任务吗？Dot 也会收到停止通知。",
   replyAsk:"回答 Dot 的提问", replyAdd:"向 Dot 补充要求", reply:"发送", sent:"已发送给 Dot", fail:"操作失败：", dark:"深色模式", light:"浅色模式", langLabel:"语言", filterLabel:"筛选任务", listLabel:"任务列表",
   starter:`请先用 get_current_user 确认 dot-nexus-mcp 连接，然后循环调用 poll_tasks(channel="default", wait_seconds=25) 接收任务。
+- 遵循 orchestration 和 steering。用 register_worker 注册每位成员，每步结束调用 check_controls(step_complete=true)，用 report_progress 确认指令。
 - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
 - 在 report_progress 和 reply_to_app 中，用 used_model 和 used_effort 写明实际使用的模型和思考强度。不清楚时请留空，不要猜测。
 - 有 attached_files 时用 download_attached_file 读取，用 report_progress 汇报进度。
@@ -263,7 +276,7 @@ function when(sec) {
 const titleOf = x => x.prompt.trim().split("\n")[0];
 const laneOf = x => /^lane-\d+$/.test(x.lane_id || "") ? "" : x.lane_id;
 
-const EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 const modelName = m => m === "auto" ? t("auto") : MODELS[m] || m;
 const effortName = e => e === "auto" || EFFORTS.includes(e) ? t(e) : e;
 /* Shows what Dot reported using; until then, what was requested. */
@@ -307,7 +320,7 @@ function addLane() {
   modelBox.append(field("model", model, "model"), custom);
   const files = el("input"); files.type = "file"; files.multiple = true;
   const options = el("div", "options");
-  options.append(field("name", el("input"), "lane"), field("effort", select(["auto", "low", "medium", "high", "xhigh", "max", "ultra"], "auto"), "effort"),
+  options.append(field("mode", select(["single", "leaderMode"], "single"), "mode"), field("name", el("input"), "lane"), field("effort", select(["auto", ...EFFORTS], "auto"), "effort"),
     field("env", select(["auto", "local", "cloud_computer", "cloud_browser", "pure_reasoning"], "auto"), "env"), modelBox);
   const fileField = field("files", files, "files"); fileField.className = "files";
   box.append(head, field("prompt", prompt, "prompt"), options, fileField);
@@ -325,34 +338,71 @@ $("form").onsubmit = async e => {
   await attempt(async () => {
     const specs = await Promise.all([...$("lanes").children].map(async b => {
       const v = n => b.querySelector(`[name=${n}]`);
-      return { prompt: v("prompt").value, lane_id: v("lane").value.trim() || null, model: v("model").value === "other" ? v("customModel").value.trim() || "auto" : v("model").value,
+      return { is_leader: v("mode").value === "leaderMode", prompt: v("prompt").value, lane_id: v("lane").value.trim() || null, model: v("model").value === "other" ? v("customModel").value.trim() || "auto" : v("model").value,
         reasoning_effort: v("effort").value, environment: v("env").value,
         files: await Promise.all([...v("files").files].map(async f => ({ filename: f.name, content_b64: await toB64(f) }))) };
     }));
     const r = await api("/api/tasks/dispatch", { tasks: specs });
     $("lanes").replaceChildren(); addLane(); toast(t("sent"));
-    await refresh(); open(r.tasks[0].task_id);
+    $("filter").value = "all"; await refresh(); open(r.tasks[0].task_id);
   });
   $("send").disabled = false;
 };
 
 /* ---------- list and detail ---------- */
+const expanded = new Map();
 function renderList() {
   const f = $("filter").value;
-  const shown = tasks.filter(x => f === "all" || (f === "open" ? OPEN.includes(x.status) : f === "closed" ? !OPEN.includes(x.status) : x.status === f));
-  const key = JSON.stringify([lang, f, current, shown]); if (key === listKey) return; listKey = key;
-  const focused = document.activeElement?.dataset?.id, groups = new Map();
-  shown.forEach(x => groups.set(x.batch_id, [...(groups.get(x.batch_id) || []), x]));
-  const out = [...groups.values()].map(g => {
-    const items = g.map(x => {
+  const matches = x => f === "all" || (f === "open" ? OPEN.includes(x.status) : f === "closed" ? !OPEN.includes(x.status) : x.status === f);
+  const key = JSON.stringify([lang, f, current, tasks]); if (key === listKey) return; listKey = key;
+  const focused = document.activeElement?.dataset?.id, groups = new Map(), children = new Map();
+  for (const x of tasks) {
+    if (!x.parent_task_id) continue;
+    if (!children.has(x.parent_task_id)) children.set(x.parent_task_id, []);
+    children.get(x.parent_task_id).push(x);
+  }
+  function card(x) {
+      const role = x.is_leader ? t("leader") : x.parent_task_id ? t("worker") : "";
+      const caption = role ? role + " · " + (laneOf(x) || titleOf(x)) : titleOf(x);
       const b = el("button", "item"); b.type = "button"; b.dataset.id = x.task_id; b.onclick = () => open(x.task_id);
       if (x.task_id === current) b.setAttribute("aria-current", "true");
-      const m = el("span", "meta"); m.append(tag(x.status)); if (laneOf(x)) m.append(el("span", "", laneOf(x))); m.append(el("span", "", when(x.created_at)));
+      const m = el("span", "meta"); m.append(tag(x.status)); if (!x.parent_task_id && !x.is_leader && laneOf(x)) m.append(el("span", "", laneOf(x))); m.append(el("span", "", when(x.updated_at || x.created_at)));
       const s = settingText(x), line = el("span", "setting", `${t(s.used ? "used" : "requested")}: `);
-      line.append(el("b", "", s.used || s.asked)); b.append(el("span", "title", titleOf(x)), m, line); return b;
-    });
-    if (g.length === 1) return items[0];
-    const box = el("div", "batch"); box.append(el("p", "", t("batch")(g.length)), ...items); return box;
+      line.append(el("b", "", s.used || s.asked)); b.append(el("span", "title", caption), m, line);
+      if (x.pending) m.append(el("strong", "", t("pending")));
+      const activity = x.activity || ((x.parent_task_id || x.is_leader) && laneOf(x) ? titleOf(x) : "");
+      if (activity && OPEN.includes(x.status)) b.append(el("span", "title activity", activity));
+      return b;
+  }
+  for (const x of tasks) {
+    if (x.parent_task_id) continue;
+    const workers = children.get(x.task_id) || [];
+    if (!matches(x) && !workers.some(matches)) continue;
+    const id = x.is_leader ? x.task_id : x.batch_id;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(x);
+  }
+  const live = g => g.some(x => OPEN.includes(x.status) || children.get(x.task_id)?.some(w => OPEN.includes(w.status)));
+  const out = [...groups.values()].sort((a,b) => Number(live(b)) - Number(live(a))).map(g => {
+    const root = g[0], box = el("div", "batch");
+    if (!root.is_leader) {
+      if (g.length === 1) return card(root);
+      box.append(el("p", "", t("batch")(g.length)), ...g.map(card)); return box;
+    }
+    box.classList.add("team");
+    box.append(card(root));
+    const workers = (children.get(root.task_id) || []).filter(matches);
+    for (const section of ["active", "history"]) {
+      const rows = workers.filter(w => OPEN.includes(w.status) === (section === "active"));
+      const id = root.task_id + section, block = el("details");
+      block.open = expanded.get(id) ?? (section === "active" || f === "closed" || rows.some(w => w.task_id === current));
+      block.append(el("summary", "", t(section) + " · " + rows.length));
+      const fill = () => { if (block.open && block.childElementCount === 1) block.append(...rows.map(card)); };
+      fill();
+      block.ontoggle = () => { if (block.isConnected) { expanded.set(id, block.open); fill(); } };
+      box.append(block);
+    }
+    return box;
   });
   $("list").replaceChildren(...(out.length ? out : [el("p", "empty", t(tasks.length ? "emptyFilter" : "emptyAll"))]));
   if (focused) $("list").querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
@@ -361,20 +411,23 @@ function message(cls, who, time, body) {
   const m = el("article", "msg " + cls), h = el("div", "who"); h.append(el("span", "", who), el("time", "", when(time))); m.append(h);
   if (body) m.append(typeof body === "string" ? rich(body) : body); return m;
 }
+let detailSeq = 0;
 async function renderDetail() {
   if (!current) return;
-  const id = current, d = await api("/api/tasks/" + id); if (id !== current) return;
+  const seq = ++detailSeq, id = current, d = await api("/api/tasks/" + id); if (id !== current || seq !== detailSeq) return;
   const key = JSON.stringify([lang, d]); if (key === detailKey) return; detailKey = key;
-  $("d-title").textContent = laneOf(d) || titleOf(d); $("d-tag").replaceChildren(tag(d.status));
+  $("d-title").textContent = (d.is_leader ? t("leader") + " · " : d.parent_task_id ? t("worker") + " · " : "") + (laneOf(d) || titleOf(d)); $("d-tag").replaceChildren(tag(d.status));
   const s = settingText(d);
   $("d-meta").textContent = [s.used && `${t("used")}: ${s.used}`, `${t("requested")}: ${s.asked}`, `${t("env")}: ${t(d.environment) || d.environment}`].filter(Boolean).join(" | ");
   $("cancel").hidden = $("reply").hidden = !OPEN.includes(d.status);
+  $("steering").hidden = d.status === "waiting_followup";
   $("reply-label").textContent = t(d.status === "waiting_followup" ? "replyAsk" : "replyAdd"); $("reply").dataset.mode = d.status === "waiting_followup" ? "answer" : "supplement";
   const rows = [[d.created_at, message("me", t("me"), d.created_at, d.prompt)]];
   for (const e of d.events) {
     const p = e.payload, at = e.created_at;
+    const delivery = " · " + t(e.delivered ? "delivered" : "pending");
     const m = { progress: () => message("progress", t("progress"), at, p.message), followup_question: () => message("ask", t("asks"), at, p.question),
-      followup_answer: () => message("me", t("answered"), at, p.answer), supplement: () => message("me", t("added"), at, p.instruction),
+      followup_answer: () => message("me", t("answered") + delivery, at, p.answer), supplement: () => message("me", t(p.mode === "queued" ? "queuedMode" : "immediate") + delivery, at, p.instruction),
       final_answer: () => message("final", t("final"), at, p.final_answer), cancel_request: () => message("note", t("wasCancelled"), at, p.reason), timed_out: () => message("note", t("wasTimeout"), at) }[e.event_type];
     if (m) rows.push([at, m()]);
   }
@@ -395,7 +448,7 @@ async function download(id, name) {
   const link = el("a"); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function open(id) {
-  if (id !== current) { $("reply-text").value = ""; detailKey = ""; $("timeline").replaceChildren(); }
+  if (id !== current) { $("priority").value = "immediate"; $("reply-text").value = ""; detailKey = ""; $("timeline").replaceChildren(); }
   current = id; $("compose").hidden = !!id; $("detail").hidden = !id; document.body.classList.add("in-main");
   document.querySelector("main").scrollTop = 0; renderList(); if (id) attempt(renderDetail);
 }
@@ -405,7 +458,7 @@ $("filter").onchange = renderList;
 $("add").onclick = () => addLane().focus();
 $("cancel").onclick = () => confirm(t("cancelAsk")) && attempt(async () => { await api(`/api/tasks/${current}/cancel`, {}); await refresh(); });
 $("reply").onsubmit = e => { e.preventDefault(); attempt(async () => {
-  await api(`/api/tasks/${current}/${$("reply").dataset.mode}`, { text: $("reply-text").value }); $("reply-text").value = ""; toast(t("sent")); await refresh(); }); };
+  await api(`/api/tasks/${current}/${$("reply").dataset.mode}`, { text: $("reply-text").value, mode: $("priority").value }); $("reply-text").value = ""; toast(t("pending")); await refresh(); }); };
 document.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.target.form) { e.preventDefault(); e.target.form.requestSubmit(); } });
 $("copy").onclick = () => attempt(async () => { await navigator.clipboard.writeText(t("starter")); toast(t("copied")); });
 
@@ -417,8 +470,15 @@ function renderStatus() {
   if (span.textContent !== text) span.textContent = text;
   $("setup").hidden = !s || live;
 }
+let refreshSeq = 0;
 async function refresh() {
-  try { [status, { tasks }] = await Promise.all([api("/api/status"), api("/api/tasks")]); renderList(); await renderDetail(); }
+  const seq = ++refreshSeq;
+  try {
+    const result = await Promise.all([api("/api/status"), api("/api/tasks?dashboard=true")]);
+    if (seq !== refreshSeq) return;
+    [status, { tasks }] = result;
+    renderList(); await renderDetail();
+  }
   catch { status = null; }
   renderStatus();
 }
@@ -436,7 +496,7 @@ $("lang").onchange = e => setLang(e.target.value);
 
 setTheme(saved.get("nexus.theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 addLane(); setLang(lang); refresh(); setInterval(refresh, 5000);
-let queued; new EventSource("/api/events").onmessage = () => { clearTimeout(queued); queued = setTimeout(refresh, 80); };
+let queued; new EventSource("/api/events").onmessage = () => { if (!queued) queued = setTimeout(() => { queued = null; refresh(); }, 80); };
 </script>
 </body>
 </html>

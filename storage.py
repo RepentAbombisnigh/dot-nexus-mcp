@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,7 @@ class NexusStorage:
         return conn
 
     def _init_db(self) -> None:
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             conn.executescript("""
             CREATE TABLE IF NOT EXISTS tasks (
                 task_id TEXT PRIMARY KEY,
@@ -77,6 +78,11 @@ class NexusStorage:
                 FOREIGN KEY(task_id) REFERENCES tasks(task_id) ON DELETE CASCADE
             );
 
+            CREATE INDEX IF NOT EXISTS idx_controls ON task_events(task_id,id) WHERE delivered_to_dot=0;
+            CREATE INDEX IF NOT EXISTS idx_tasks_recent ON tasks(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_order ON task_events(task_id, id);
+            CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
+
             CREATE TABLE IF NOT EXISTS push_messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 channel TEXT NOT NULL DEFAULT 'default',
@@ -94,9 +100,39 @@ class NexusStorage:
             if "sha256" not in cols:
                 conn.execute("ALTER TABLE artifacts ADD COLUMN sha256 TEXT DEFAULT ''")
             task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
-            for col in ("used_model", "used_effort"):
+            for col in ("used_model", "used_effort", "parent_task_id", "worker_id"):
                 if col not in task_cols:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} TEXT")
+
+            if "is_leader" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN is_leader INTEGER NOT NULL DEFAULT 0")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_worker ON tasks(parent_task_id,worker_id)")
+
+    def register_worker(self, leader_id: str, worker_id: str, name: str, assignment: str) -> dict:
+        """Track an already spawned worker. Never enqueue it for a second execution."""
+        if not all(isinstance(v, str) and v.strip() for v in (leader_id, worker_id, name, assignment)):
+            raise ValueError("Worker registration requires nonempty strings")
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT task_id,status FROM tasks WHERE parent_task_id=? AND worker_id=?",
+                (leader_id, worker_id),
+            ).fetchone()
+            if existing:
+                return dict(existing)
+            leader = conn.execute("SELECT * FROM tasks WHERE task_id=?", (leader_id,)).fetchone()
+            if not leader or leader["parent_task_id"] or leader["status"] not in ("running", "waiting_followup"):
+                raise ValueError("Expected an active root task")
+            now = time.time()
+            tid = f"task_{uuid.uuid4().hex[:12]}"
+            conn.execute("UPDATE tasks SET is_leader=1,updated_at=? WHERE task_id=?", (now, leader_id))
+            conn.execute("""
+                INSERT INTO tasks(task_id, parent_task_id, worker_id, lane_id, prompt, batch_id,
+                                  channel, environment, model, reasoning_effort, status, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'running',?,?)
+            """, (tid, leader_id, worker_id, name, assignment, leader["batch_id"], leader["channel"],
+                  leader["environment"], leader["model"], leader["reasoning_effort"], now, now))
+            return {"task_id": tid, "status": "running"}
 
     def _write_artifact_file(self, task_id: str, direction: str, filename: str, content_b64: str) -> tuple[str, int, str]:
         raw_bytes = base64.b64decode(content_b64)
@@ -114,7 +150,7 @@ class NexusStorage:
         now = time.time()
         batch_id = f"batch_{uuid.uuid4().hex[:10]}"
         created = []
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             for idx, spec in enumerate(specs, start=1):
                 task_id = f"task_{uuid.uuid4().hex[:12]}"
                 lane_id = spec.get("lane_id") or f"lane-{idx}"
@@ -138,6 +174,8 @@ class NexusStorage:
                         now,
                     ),
                 )
+                if spec.get("is_leader"):
+                    conn.execute("UPDATE tasks SET is_leader=1 WHERE task_id=?", (task_id,))
                 for f in spec.get("files", []):
                     safe_name = Path(f["filename"]).name
                     rel_path, size_bytes, sha256 = self._write_artifact_file(
@@ -157,7 +195,8 @@ class NexusStorage:
     def claim_pending_for_dot(self, channel: str = "default", limit: int = 6) -> dict[str, Any]:
         """Claim newly queued tasks and undelivered control events for Dot."""
         now = time.time()
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 """
                 SELECT * FROM tasks
@@ -185,29 +224,52 @@ class NexusStorage:
                 item["attached_files"] = [dict(f) for f in files]
                 new_tasks.append(item)
 
-            ev_rows = conn.execute(
-                """
-                SELECT e.id, e.task_id, e.event_type, e.payload_json, e.created_at
-                FROM task_events e
-                JOIN tasks t ON e.task_id = t.task_id
-                WHERE t.channel = ? AND e.delivered_to_dot = 0
-                  AND e.event_type IN ('supplement', 'followup_answer', 'cancel_request')
-                ORDER BY e.id ASC LIMIT 20
-                """,
-                (channel,),
-            ).fetchall()
-            control_events = []
-            for er in ev_rows:
-                conn.execute("UPDATE task_events SET delivered_to_dot = 1 WHERE id = ?", (er["id"],))
-                control_events.append({
-                    "event_id": er["id"],
-                    "task_id": er["task_id"],
-                    "event_type": er["event_type"],
-                    "payload": json.loads(er["payload_json"]),
-                    "created_at": er["created_at"],
-                })
+            controls = self._take_controls(conn, "t.channel = ?", (channel,))
+        return {"new_tasks": new_tasks, "control_events": controls}
 
-        return {"new_tasks": new_tasks, "control_events": control_events}
+    def active_workers(self, task_id: str) -> list[str]:
+        with closing(self._conn()) as conn:
+            return [r[0] for r in conn.execute(
+                "SELECT task_id FROM tasks WHERE parent_task_id=? AND status IN ('running','waiting_followup')",
+                (task_id,),
+            )]
+
+    def take_controls(self, task_id: str, include_queue: bool = False, *, heartbeat: bool = False) -> list[dict]:
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if heartbeat:
+                conn.execute("UPDATE tasks SET updated_at=? WHERE task_id=? AND status='running'",
+                             (time.time(), task_id))
+            return self._take_controls(conn, "(t.task_id=? OR t.parent_task_id=?)", (task_id, task_id), include_queue)
+
+    @staticmethod
+    def _take_controls(conn, scope, params, include_queue=False):
+        ev_rows = conn.execute(
+            f"""
+            SELECT e.id, e.task_id, e.event_type, e.payload_json, e.created_at
+            FROM task_events e
+            JOIN tasks t ON e.task_id = t.task_id
+            WHERE {scope} AND e.delivered_to_dot = 0
+              AND e.event_type IN ('supplement', 'followup_answer', 'cancel_request')
+              AND (? OR COALESCE(json_extract(e.payload_json,'$.mode'),'immediate') != 'queued')
+            ORDER BY CASE WHEN e.event_type='cancel_request' THEN 0
+                          WHEN json_extract(e.payload_json,'$.mode')='queued' THEN 2 ELSE 1 END,
+                     e.id LIMIT 20
+            """,
+            (*params, include_queue),
+        ).fetchall()
+        control_events = []
+        for er in ev_rows:
+            conn.execute("UPDATE task_events SET delivered_to_dot = 1 WHERE id = ?", (er["id"],))
+            control_events.append({
+                "event_id": er["id"],
+                "task_id": er["task_id"],
+                "event_type": er["event_type"],
+                "payload": json.loads(er["payload_json"]),
+                "created_at": er["created_at"],
+            })
+
+        return control_events
 
     def add_event(
         self,
@@ -219,7 +281,7 @@ class NexusStorage:
     ) -> bool:
         """Record an event with optional idempotency_key deduplication."""
         now = time.time()
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             try:
                 conn.execute(
                     """
@@ -242,7 +304,7 @@ class NexusStorage:
         cancel_reason: str | None = None,
     ) -> None:
         now = time.time()
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             conn.execute(
                 """
                 UPDATE tasks
@@ -261,7 +323,7 @@ class NexusStorage:
         clean = [str(v).strip()[:80] or None if v else None for v in (model, effort)]
         if not any(clean):
             return
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             conn.execute(
                 """
                 UPDATE tasks SET used_model = COALESCE(?, used_model), used_effort = COALESCE(?, used_effort)
@@ -271,56 +333,79 @@ class NexusStorage:
             )
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
-        with self._conn() as conn:
-            row = conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
-            if not row:
-                return None
-            events = conn.execute(
-                "SELECT id, event_type, payload_json, created_at FROM task_events WHERE task_id = ? ORDER BY id ASC",
-                (task_id,),
-            ).fetchall()
-            artifacts = conn.execute(
-                """
-                SELECT id, direction, filename, size_bytes, sha256, description, created_at
-                FROM artifacts WHERE task_id = ? ORDER BY id ASC
-                """,
-                (task_id,),
-            ).fetchall()
-            data = dict(row)
-            data["events"] = [
-                {
-                    "id": e["id"],
-                    "event_type": e["event_type"],
-                    "payload": json.loads(e["payload_json"]),
-                    "created_at": e["created_at"],
-                }
-                for e in events
-            ]
-            data["artifacts"] = [dict(a) for a in artifacts]
-            return data
+        task = self.get_tasks_by_ids([task_id])[task_id]
+        return None if "error" in task else task
 
-    def list_tasks(self, limit: int = 100) -> list[dict[str, Any]]:
+    def list_tasks(self, limit: int = 100, *, dashboard: bool = False) -> list[dict[str, Any]]:
         """Newest-first task summaries for the dashboard (prompt is truncated)."""
-        with self._conn() as conn:
-            rows = conn.execute(
+        with closing(self._conn()) as conn, conn:
+            # Keep active tasks and complete teams visible beyond the recent history window.
+            tail = "ORDER BY created_at DESC, rowid ASC LIMIT ?"
+            if dashboard:
+                tail = """
+                    WHERE is_leader=1 OR parent_task_id IS NOT NULL
+                       OR status IN ('running','queued','waiting_followup')
+                       OR task_id IN (SELECT task_id FROM tasks WHERE is_leader=0 AND parent_task_id IS NULL
+                                      ORDER BY created_at DESC, rowid ASC LIMIT ?)
+                    ORDER BY created_at DESC, rowid ASC
                 """
-                SELECT task_id, batch_id, lane_id, channel, substr(prompt, 1, 200) AS prompt,
+            extra = """
+                , (SELECT payload_json FROM task_events e WHERE e.task_id=tasks.task_id
+                   AND event_type IN ('progress','followup_question') ORDER BY id DESC LIMIT 1) AS latest
+                , EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=tasks.task_id
+                         AND delivered_to_dot=0 AND event_type IN ('supplement','followup_answer','cancel_request')) AS pending
+            """ if dashboard else ""
+            rows = conn.execute(
+                f"""
+                SELECT task_id, is_leader, parent_task_id, worker_id, batch_id, lane_id, channel, substr(prompt, 1, 200) AS prompt,
                        status, model, reasoning_effort, used_model, used_effort, created_at, updated_at
-                FROM tasks ORDER BY created_at DESC, rowid ASC LIMIT ?
+                {extra} FROM tasks {tail}
                 """,
                 (limit,),
             ).fetchall()
-            return [dict(r) for r in rows]
+            summaries = [dict(r) for r in rows]
+            if dashboard:
+                for item in summaries:
+                    payload = json.loads(item.pop("latest") or "{}")
+                    item["activity"] = (payload.get("message") or payload.get("question") or "")[:200]
+            return summaries
 
     def get_tasks_by_ids(self, task_ids: list[str]) -> dict[str, dict[str, Any]]:
-        results: dict[str, dict[str, Any]] = {}
-        for tid in task_ids:
-            task = self.get_task(tid)
-            results[tid] = task if task is not None else {"error": "task_not_found"}
+        # Preserve request order and missing IDs even when SQLite reorders rows.
+        results: dict[str, dict[str, Any]] = {tid: {"error": "task_not_found"} for tid in task_ids}
+        if not results:
+            return results
+        ids = list(results)
+        with closing(self._conn()) as conn:
+            conn.execute("BEGIN")  # Read all three tables from the same snapshot.
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                where = f"WHERE task_id IN ({placeholders})"
+                for row in conn.execute(f"SELECT * FROM tasks {where}", batch):
+                    results[row["task_id"]] = dict(row, events=[], artifacts=[])
+                for row in conn.execute(
+                    f"SELECT task_id, id, event_type, payload_json, delivered_to_dot, created_at FROM task_events "
+                    f"{where} ORDER BY task_id, id", batch
+                ):
+                    event = dict(row)
+                    task = results[event.pop("task_id")]
+                    delivered = event.pop("delivered_to_dot")
+                    if event["event_type"] in ("supplement", "followup_answer", "cancel_request"):
+                        event["delivered"] = bool(delivered)
+                    event["payload"] = json.loads(event.pop("payload_json"))
+                    task["events"].append(event)
+                for row in conn.execute(
+                    f"SELECT task_id, id, direction, filename, size_bytes, sha256, description, created_at "
+                    f"FROM artifacts {where} ORDER BY task_id, id", batch
+                ):
+                    artifact = dict(row)
+                    task = results[artifact.pop("task_id")]
+                    task["artifacts"].append(artifact)
         return results
 
     def get_batch_task_ids(self, batch_id: str) -> list[str]:
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             rows = conn.execute(
                 "SELECT task_id FROM tasks WHERE batch_id = ? ORDER BY created_at ASC",
                 (batch_id,),
@@ -331,7 +416,7 @@ class NexusStorage:
         now = time.time()
         safe_name = Path(filename).name
         rel_path, size_bytes, sha256 = self._write_artifact_file(task_id, direction, safe_name, content_b64)
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO artifacts
@@ -345,7 +430,7 @@ class NexusStorage:
 
     def get_artifact(self, task_id: str, direction: str, filename: str) -> dict[str, Any] | None:
         safe_name = Path(filename).name
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             row = conn.execute(
                 """
                 SELECT filename, rel_path, size_bytes, sha256, content_b64, description, created_at
@@ -375,7 +460,7 @@ class NexusStorage:
 
     def add_push_message(self, channel: str, message: str, metadata: dict[str, Any]) -> int:
         now = time.time()
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             cur = conn.execute(
                 "INSERT INTO push_messages (channel, message, metadata_json, created_at) VALUES (?, ?, ?, ?)",
                 (channel, message, json.dumps(metadata, ensure_ascii=False), now),
@@ -383,7 +468,7 @@ class NexusStorage:
             return int(cur.lastrowid)
 
     def list_push_messages(self, channel: str = "default", limit: int = 20) -> list[dict[str, Any]]:
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             rows = conn.execute(
                 "SELECT id, channel, message, metadata_json, created_at FROM push_messages WHERE channel = ? ORDER BY id DESC LIMIT ?",
                 (channel, limit),
@@ -404,7 +489,7 @@ class NexusStorage:
         cutoff = time.time() - timeout_seconds
         now = time.time()
         recovered: list[str] = []
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             rows = conn.execute(
                 "SELECT task_id FROM tasks WHERE status = 'running' AND updated_at < ?",
                 (cutoff,),
@@ -428,13 +513,15 @@ class NexusStorage:
     def prune_completed(self, days: int = 30) -> int:
         """Delete old terminal tasks and remove their disk artifacts."""
         cutoff = time.time() - days * 86400
-        with self._conn() as conn:
+        with closing(self._conn()) as conn, conn:
             rows = conn.execute(
                 """
                 SELECT task_id FROM tasks
                 WHERE status IN ('completed', 'cancelled', 'timed_out') AND updated_at < ?
+                  AND NOT EXISTS (SELECT 1 FROM tasks w WHERE w.parent_task_id=tasks.task_id
+                                  AND (w.updated_at >= ? OR w.status IN ('running','queued','waiting_followup')))
                 """,
-                (cutoff,),
+                (cutoff, cutoff),
             ).fetchall()
             task_ids = [r["task_id"] for r in rows]
             if not task_ids:

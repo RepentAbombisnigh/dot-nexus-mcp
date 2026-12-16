@@ -6,15 +6,15 @@
 
 Write tasks in a local web dashboard, or let a coding agent such as Claude Code, Cursor or Codex send them. Dot picks them up through the OpenAI Secure MCP Tunnel, so you do not need ngrok, Tailscale or an open inbound port.
 
-![Three tasks sent together: one running, one finished, and one waiting for an answer to Dot's question](docs/images/question-en.png)
+![Leader and workers with live updates and steering](docs/images/team-en.png)
 
 <sub>Screenshots use example data.</sub>
 
 ## What you can do
 
-- **Send several tasks together.** Give each one its own model, thinking effort (Light to Ultra), environment and attachments, or let Dot choose. These are requests, so what Dot can apply depends on your account. The task list shows the model and effort Dot reports using.
+- **Send several tasks together.** Give each one its own model, thinking effort (Light to Persistent), environment and attachments, or let Dot choose. These are requests, so what Dot can apply depends on your account. The task list shows the model and effort Dot reports using.
 
-  ![Writing parallel tasks in the dashboard](docs/images/compose-en.png)
+  ![Creating a leader with Persistent effort](docs/images/leader-en.png)
 
 - **Stay in the loop.** Follow progress, answer Dot's questions, add requests or cancel, while the other tasks keep running.
 - **Get results back.** Read the final answer and download the files Dot made. Light and dark themes are included.
@@ -22,6 +22,25 @@ Write tasks in a local web dashboard, or let a coding agent such as Claude Code,
   ![A finished task with a downloadable file, in the dark theme](docs/images/answer-dark-en.png)
 
 The dashboard opens in English and can be switched to Korean or Chinese.
+
+## Leaders and workers
+
+Choose **New task → Mode → Create leader** or pass `is_leader: true` to `dispatch_tasks`. Give the leader a goal, such as comparing prices and lead times to shortlist two suppliers. The sidebar creates a group immediately.
+
+- Select the leader for overall progress. **Active workers** shows each role and latest update. Select a worker to send it instructions directly.
+- Expand **Worker history** for completed, cancelled and timed-out runs. Default retention is 30 days. Give each new run a distinct worker ID, even for the same role.
+- Dot must call `register_worker` for each agent it spawns. Unreported internal agents are invisible. **Persistent** requests a reasoning effort subject to account support. Check the reported effort for actual use.
+
+## Steering during a run
+
+| Mode | Delivery |
+| --- | --- |
+| Intervene now | Wakes an idle poll and takes priority at the next poll, progress report or control check. |
+| Add to queue | Delivered in order at `check_controls(step_complete=true)`. Pending instructions also hold the final reply until Dot can process them. |
+
+**Pending** means stored locally. **Delivered to Dot** means included in a tool response. Look for a progress update confirming action. Dot is asked to check roughly every 15 seconds when possible. A long tool call may delay delivery.
+
+**Upgrading** — Stop the server and back up the database and files. Update the full source, run `uv pip install -e .` in the original environment and restart from the same directory. Columns and indexes are added automatically. Refresh the MCP tool list if needed and resend the step 4 starter.
 
 ## Before you start
 
@@ -85,6 +104,7 @@ Paste this into your Dot chat. The dashboard also has a copy button for it.
 
 > Check the dot-nexus-mcp connection with get_current_user, then keep calling poll_tasks(channel="default", wait_seconds=25) to receive tasks.
 >
+> - Follow orchestration and steering. Call register_worker for each worker and use its returned task_id for progress and completion. Call check_controls(step_complete=true) after each step and acknowledge all control_events via report_progress.
 > - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 > - In report_progress and reply_to_app, give the model and effort actually used as used_model and used_effort. If you do not know, leave them out instead of guessing.
 > - Read attached_files with download_attached_file and report progress with report_progress.

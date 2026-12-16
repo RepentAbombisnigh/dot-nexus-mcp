@@ -21,7 +21,7 @@ STUCK_TIMEOUT_SEC = int(os.getenv("DOT_NEXUS_STUCK_TIMEOUT_SEC", "600"))
 PRUNE_DAYS = int(os.getenv("DOT_NEXUS_PRUNE_DAYS", "30"))
 JANITOR_INTERVAL_SEC = int(os.getenv("DOT_NEXUS_JANITOR_INTERVAL_SEC", "60"))
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 DASHBOARD_HTML = Path(__file__).resolve().parent / "nexus_web" / "dashboard.html"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -125,11 +125,29 @@ USED_SETTINGS_SCHEMA = {
     },
     "used_effort": {
         "type": "string",
-        "description": "Reasoning effort actually used: low, medium, high, xhigh, max or ultra. Omit if you do not know.",
+        "description": "Reasoning effort actually used: low, medium, high, xhigh, max, ultra or persistent. Omit if you do not know.",
     },
 }
 
 DOT_MCP_TOOLS = [
+    {
+        "name": "check_controls",
+        "description": "Immediately fetch pending instructions for this task and its workers. "
+                       "Set step_complete=true only at step boundaries to also collect queued instructions in order.",
+        "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"},
+            "step_complete": {"type": "boolean", "default": False}}, "required": ["task_id"]},
+    },
+    {
+        "name": "register_worker",
+        "description": "Register each newly spawned agent under its root leader. Reuse worker_id only for retries. "
+                       "Use returned task_id for report_progress, ask_followup, reply_to_app or cancel_request.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {k: {"type": "string", "minLength": 1}
+                           for k in ("leader_id", "worker_id", "name", "assignment")},
+            "required": ["leader_id", "worker_id", "name", "assignment"],
+        },
+    },
     {
         "name": "get_current_user",
         "description": "Check tunnel connection health and local dot-nexus-mcp bridge status.",
@@ -173,7 +191,7 @@ DOT_MCP_TOOLS = [
     },
     {
         "name": "report_progress",
-        "description": "Send an idempotent progress update (also refreshes heartbeat to prevent stuck-task timeout).",
+        "description": "Report the current step for the sidebar. Inspect returned control_events and acknowledge instructions immediately.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -257,9 +275,32 @@ DOT_MCP_TOOLS = [
 
 def _claim_for_dot(channel: str, limit: int) -> dict[str, Any]:
     payload = store.claim_pending_for_dot(channel=channel, limit=limit)
+    if payload["control_events"]:
+        _broadcast({"type": "controls_delivered"})
     for task in payload["new_tasks"]:
+        task["steering"] = (
+            "Call check_controls(task_id) about every 15s when possible and with step_complete=true after each step. "
+            "Inspect control_events in every response, acknowledge instructions immediately via "
+            "report_progress on the target task and honor cancellations. Never wait for a long poll while busy."
+        )
+        if task["is_leader"]:
+            task["orchestration"] = (
+                "Act as leader. Delegate suitable work to native workers, register each immediately "
+                "via register_worker(leader_id=your task_id, worker_id=unique per run, name=short role, assignment). "
+                "Report progress for leader and each active worker regularly. Use each returned task_id "
+                "for worker updates and reply_to_app on completion or cancel_request on stop. "
+                "Check control_events for all IDs. Synthesize results and reply to the leader last. "
+                "If delegation is unavailable, report this explicitly. Never simulate workers."
+            )
         _broadcast({"type": "claimed", "task_id": task["task_id"]})
     return payload
+
+
+def _controls(task_id: str, include_queue: bool = False, *, heartbeat: bool = False) -> list[dict]:
+    events = store.take_controls(task_id, include_queue, heartbeat=heartbeat)
+    if events:
+        _broadcast({"type": "controls_delivered"})
+    return events
 
 
 async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -271,6 +312,14 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
             "transport": "openai-secure-mcp-tunnel",
             "timestamp": time.time(),
         }
+
+    if name == "check_controls":
+        return {"control_events": _controls(args["task_id"], args.get("step_complete") is True, heartbeat=True)}
+
+    if name == "register_worker":
+        worker = store.register_worker(args["leader_id"], args["worker_id"], args["name"], args["assignment"])
+        _broadcast({"type": "worker_registered", "leader_id": args["leader_id"], **worker})
+        return worker
 
     if name == "poll_tasks":
         channel = args.get("channel", "default")
@@ -309,6 +358,17 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
             return {"error": "file_not_found"}
         return art
 
+    if name == "reply_to_app":
+        pending = _controls(args["task_id"], True)
+        if pending:
+            return {"ok": False, "status": "apply_controls_before_reply", "control_events": pending}
+        active = store.active_workers(args["task_id"])
+        if active:
+            return {"ok": False, "status": "workers_still_active", "task_ids": active}
+        task = store.get_task(args["task_id"])
+        if not task or task["status"] in ("cancelled", "timed_out"):
+            return {"ok": False, "status": task["status"] if task else "task_not_found"}
+
     if name in ("report_progress", "reply_to_app"):
         store.set_used_settings(args["task_id"], args.get("used_model"), args.get("used_effort"))
 
@@ -321,7 +381,7 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
         )
         if inserted:
             await _notify_agent(args["task_id"], {"type": "progress", "task_id": args["task_id"], "message": args["message"]})
-        return {"ok": True, "deduplicated": not inserted}
+        return {"ok": True, "deduplicated": not inserted, "control_events": _controls(args["task_id"])}
 
     if name == "ask_followup":
         inserted = store.add_event(
@@ -448,11 +508,12 @@ class FileAttachment(BaseModel):
 
 
 class TaskSpec(BaseModel):
+    is_leader: bool = False
     prompt: str
     lane_id: str | None = None
     channel: str = "default"
     model: str = "auto"
-    reasoning_effort: str = Field(default="auto", pattern="^(auto|low|medium|high|xhigh|max|ultra)$")
+    reasoning_effort: str = Field(default="auto", pattern="^(auto|low|medium|high|xhigh|max|ultra|persistent)$")
     environment: str = Field(default="auto", pattern="^(auto|local|cloud_computer|cloud_browser|pure_reasoning)$")
     files: list[FileAttachment] = Field(default_factory=list)
 
@@ -471,6 +532,7 @@ class WaitRequest(BaseModel):
 
 
 class ControlInput(BaseModel):
+    mode: str = Field(default="immediate", pattern="^(immediate|queued)$")
     text: str
     files: list[FileAttachment] = Field(default_factory=list)
 
@@ -577,8 +639,8 @@ async def api_status() -> dict[str, Any]:
 
 
 @app.get("/api/tasks")
-async def api_list_tasks(limit: int = 100) -> dict[str, Any]:
-    return {"tasks": store.list_tasks(limit=min(max(limit, 1), 500))}
+async def api_list_tasks(limit: int = 100, dashboard: bool = False) -> dict[str, Any]:
+    return {"tasks": store.list_tasks(limit=min(max(limit, 1), 500), dashboard=dashboard)}
 
 
 @app.post("/api/tasks/wait")
@@ -623,15 +685,18 @@ async def api_supplement(task_id: str, body: ControlInput) -> dict[str, Any]:
     task = store.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="task_not_found")
+    if task["status"] not in ("running", "queued", "waiting_followup"):
+        raise HTTPException(status_code=409, detail="task_closed")
     for f in body.files:
         store.save_artifact(task_id, "to_dot", f.filename, f.content_b64, f.description)
     store.add_event(
         task_id,
         "supplement",
-        {"instruction": body.text, "attached_files": [f.filename for f in body.files]},
+        {"instruction": body.text, "mode": body.mode, "attached_files": [f.filename for f in body.files]},
         delivered_to_dot=0,
     )
-    await _notify_dot(task["channel"])
+    if body.mode == "immediate":
+        await _notify_dot(task["channel"])
     _broadcast({"type": "supplement", "task_id": task_id})
     return {"ok": True}
 

@@ -29,8 +29,9 @@ async def dispatch_tasks(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     """
     Dispatch 1 to 6 parallel tasks to ChatGPT Dot native subagents via OpenAI Secure MCP Tunnel.
     Each task needs "prompt" and may set "lane_id", "channel", "file_paths", "model" (a model id or "auto"),
-    "reasoning_effort" (auto, low, medium, high, xhigh, max, ultra) and
+    "reasoning_effort" (auto, low, medium, high, xhigh, max, ultra, persistent) and
     "environment" (auto, local, cloud_computer, cloud_browser, pure_reasoning).
+    Set is_leader=true to delegate to tracked workers and synthesize their results.
     Model and effort are requests: Dot applies them when the account supports them.
     Returns batch_id and created task_ids.
     """
@@ -40,6 +41,7 @@ async def dispatch_tasks(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     payload_tasks = []
     for t in tasks:
         item = {
+            "is_leader": t.get("is_leader", False),
             "prompt": t["prompt"],
             "lane_id": t.get("lane_id"),
             "channel": t.get("channel", "default"),
@@ -109,13 +111,13 @@ async def answer_followup(task_id: str, answer: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-async def supplement_task(task_id: str, instruction: str, file_paths: list[str] | None = None) -> dict[str, Any]:
-    """Send additional instructions or files to a running Dot subagent."""
+async def supplement_task(task_id: str, instruction: str, file_paths: list[str] | None = None, mode: str = "immediate") -> dict[str, Any]:
+    """Send instructions or files. Use immediate for priority or queued for the next step boundary."""
     files = _encode_files(file_paths)
     async with httpx.AsyncClient(timeout=30.0) as client:
         r = await client.post(
             f"{BRIDGE_URL}/api/tasks/{task_id}/supplement",
-            json={"text": instruction, "files": files},
+            json={"text": instruction, "files": files, "mode": mode},
         )
         r.raise_for_status()
         return r.json()

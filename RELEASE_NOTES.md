@@ -1,0 +1,52 @@
+# v0.4.0 — Leader groups, worker history and steering controls
+
+Create a leader, follow each worker’s role and latest progress, and send instructions without losing track of completed runs.
+
+![Leader and worker dashboard with example data](docs/images/team-en.png)
+
+## What changed
+
+- Choose **Create leader** in the dashboard or pass `is_leader: true` in `dispatch_tasks`. Each leader gets a sidebar group with active workers and expandable history. Active teams stay visible beyond the recent 100 tasks.
+- Track worker roles, progress, questions, results and files. Repeated registration with the same leader and worker ID is idempotent. The server holds a leader’s final reply while workers are active.
+- Choose **Intervene now** for priority delivery at the next available check, or **Add to queue** for ordered delivery after the current step. The timeline separates pending instructions from those returned to Dot.
+- Request **Persistent** effort. Actual availability depends on the model and account.
+- Batch SQLite reads, index task history and close connections promptly. A six-task status lookup uses three SELECT statements instead of up to eighteen.
+- Updated English, Korean and Chinese guides and screenshots.
+
+## Upgrade
+
+Stop the server and back up `dot_nexus.db` and `.nexus_store/`. Update the full source, run `uv pip install -e .` in the original environment, restart the server in the same directory and restart the coding-agent connector if used. Refresh the MCP tool list and resend the updated starter from the dashboard. Database columns and indexes are added on startup.
+
+## Integration notes
+
+Dot must register each actual worker using `register_worker(leader_id, worker_id, name, assignment)`, then report progress and finish using the returned task ID. Use a fresh ID for each new run. The bridge cannot discover unreported agents.
+
+Use `check_controls(task_id)` while active and set `step_complete=true` after each step. Inspect `control_events` in polling, progress, control and final reply responses. Acknowledge instructions with a progress report. Handle `apply_controls_before_reply` and `workers_still_active` before retrying completion. The local supplement endpoint accepts `mode` values `immediate` (default) and `queued`. Delivery indicates inclusion in a response. A running external tool cannot be forcibly interrupted.
+
+## Verification
+
+Local SQLite and FastAPI tests passed with `python -m unittest -v`. Chrome dashboard checks used example data in all three languages. Live Dot delegation, account-specific effort support and end-to-end tunnel latency remain unverified.
+
+---
+
+## 한국어
+
+**v0.4.0에서 리더별로 워커를 관리하고 작업 도중 방향을 바꿀 수 있습니다.**
+
+- **리더 만들기**를 선택하면 왼쪽에 그룹이 생깁니다. 역할과 최근 진행 보고를 확인하고, 종료된 워커는 **워커 기록**에서 다시 열 수 있습니다.
+- **즉시 개입**은 다음 통신에서 우선 전달됩니다. **대기열에 추가**는 단계가 끝날 때 순서대로 전달됩니다. 전달 후 실제 반영 여부는 진행 보고에서 확인하세요.
+- **Persistent** 추론을 요청할 수 있습니다. 적용 여부는 계정에 따라 달라집니다. 작업 6건을 조회할 때 SQL 조회문을 최대 18개에서 3개로 줄였습니다.
+- 기존 DB와 첨부파일을 백업하고 전체 소스를 업데이트하세요. 서버 재시작 후 MCP 도구 목록을 갱신하고 [한국어 안내](README.ko.md)의 시작 문장을 다시 보내세요.
+
+Dot이 등록한 워커만 표시됩니다. 외부 도구를 강제로 중단할 수 없으며 실제 터널의 응답 시간은 검증하지 않았습니다.
+
+## 中文
+
+**v0.4.0 支持按组长管理成员，并在执行过程中调整任务方向。**
+
+- 选择**创建组长**后，左侧自动分组。可查看成员职责及最新进度，在**成员历史**中重新打开已结束的任务。
+- **立即介入**在下次通信时优先传递。**加入队列**在当前步骤结束后按顺序传递。请通过进度报告确认指令是否已执行。
+- 可请求 **Persistent** 推理强度，是否生效取决于账号。查询六个任务时，SQL 查询从最多 18 条减少至 3 条。
+- 请先备份数据库和附件，再更新完整源码。重启服务，刷新 MCP 工具列表并重新发送[中文指南](README.zh.md)中的启动说明。
+
+仅显示 Dot 已注册的成员。无法强制中断外部工具，实际隧道响应时间尚未验证。

@@ -6,15 +6,15 @@
 
 你可以在本地网页面板中填写任务，也可以让 Claude Code、Cursor、Codex 等编程代理代为发送。Dot 通过 OpenAI Secure MCP Tunnel 接收任务，因此不需要 ngrok 或 Tailscale，也不用开放入站端口。
 
-![同时发送的 3 个任务：一个进行中，一个已完成，一个正在等待回答 Dot 的提问](docs/images/question-zh.png)
+![组长和成员的进度与指令](docs/images/team-zh.png)
 
 <sub>截图使用示例数据。</sub>
 
 ## 可以做什么
 
-- **一次发送多个任务。** 每个任务都可以单独设置模型、思考强度（Light 到 Ultra）、运行环境和附件，也可以交给 Dot 选择。这些设置是请求，实际能否生效取决于你的账号。任务列表会显示 Dot 报告的实际模型和思考强度。
+- **一次发送多个任务。** 每个任务都可以单独设置模型、思考强度（Light 到 Persistent）、运行环境和附件，也可以交给 Dot 选择。这些设置是请求，实际能否生效取决于你的账号。任务列表会显示 Dot 报告的实际模型和思考强度。
 
-  ![在面板中填写并行任务](docs/images/compose-zh.png)
+  ![创建组长并选择 Persistent](docs/images/leader-zh.png)
 
 - **随时参与。** 查看进度、回答 Dot 的提问、补充要求或取消任务，其他任务会继续运行。
 - **取回结果。** 阅读最终回答，下载 Dot 生成的文件。支持浅色和深色模式。
@@ -22,6 +22,25 @@
   ![深色模式下带有可下载文件的已完成任务](docs/images/answer-dark-zh.png)
 
 面板默认使用英文，可在右上角切换为韩文或中文。
+
+## 组长和成员
+
+选择 **发送新任务 → 任务模式 → 创建组长**，或在 `dispatch_tasks` 中设置 `is_leader: true`。输入目标后发送，左侧自动创建分组。
+
+- 点击组长查看整体进度。**活跃成员**显示职责及最新进展，点击成员可单独发送指令。
+- 展开**成员历史**查看已完成、已取消或超时的记录，默认保留 30 天。即使角色相同，每次新运行也应使用新的成员 ID。
+- Dot 必须用 `register_worker` 注册每个新成员。未上报的内部代理无法显示。**Persistent** 是推理强度请求，能否使用取决于账号，以实际报告为准。
+
+## 工作中调整方向
+
+| 模式 | 传递时间 |
+| --- | --- |
+| 立即介入 | 唤醒等待中的轮询，在下次轮询、进度报告或指令检查时优先传递。 |
+| 加入队列 | 在步骤结束调用 `check_controls(step_complete=true)` 时按顺序传递。仍有未传递的指令时会暂缓最终答复。 |
+
+**等待传递**表示已存入本地。**已传给 Dot** 表示指令已包含在工具响应中，请查看进度报告确认执行情况。系统要求 Dot 尽可能每 15 秒检查一次，耗时工具可能导致延迟。
+
+**更新** — 停止服务，备份数据库及附件，更新全部源码，在原环境运行 `uv pip install -e .`，从原目录重启。列和索引会自动添加。必要时刷新 MCP 工具列表，并重新发送第 4 步的启动说明。
 
 ## 准备工作
 
@@ -85,6 +104,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 
 > 请先用 get_current_user 确认 dot-nexus-mcp 连接，然后循环调用 poll_tasks(channel="default", wait_seconds=25) 接收任务。
 >
+> - 遵循 orchestration 和 steering。调用 register_worker 注册每位成员，用返回的 task_id 汇报进度和结果。每步结束调用 check_controls(step_complete=true)，通过 report_progress 确认收到的 control_events。
 > - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
 > - 在 report_progress 和 reply_to_app 中，用 used_model 和 used_effort 写明实际使用的模型和思考强度。不清楚时请留空，不要猜测。
 > - 有 attached_files 时用 download_attached_file 读取，用 report_progress 汇报进度。
