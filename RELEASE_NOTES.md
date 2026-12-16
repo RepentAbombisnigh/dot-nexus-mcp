@@ -1,3 +1,11 @@
+# v0.5.0 — Worker tracking and stall detection
+
+- **English** — A first write can register a worker by run ID or a distinct caller ID. Leaders can declare assignments in progress reports. A missed report triggers a recoverable warning after three minutes. See [tracking and limitations](README.md#automatic-worker-tracking).
+- **한국어** — 첫 보고에서 워커를 식별하고, 배정 후 보고가 없는 워커도 추적합니다. 3분 후 정체 경고가 뜨며 새 활동이 있으면 복구됩니다. [설정과 제한 사항](README.ko.md#워커-자동-등록과-정체-감지)
+- **中文** — 首次写入时识别成员，分配后未汇报也可跟踪。3 分钟后发出停滞提醒，有新进展时自动恢复。[配置与限制](README.zh.md#自动跟踪成员)
+
+Existing databases migrate on startup. Refresh the MCP tool schema and starter after restarting. Local tests use simulated caller metadata. The presence of per-worker IDs in live Dot sessions remains unverified.
+
 # v0.4.1 — Dot chat preferences and environment guide
 
 - **English** — Choose Silent (default), Summary or Full per task. Change a leader’s setting to update active and future workers. See the [environment guide](README.md#choose-an-environment). Dot controls visible chat delivery.

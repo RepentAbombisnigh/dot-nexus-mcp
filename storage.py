@@ -13,6 +13,15 @@ DB_PATH = Path("dot_nexus.db")
 ARTIFACT_ROOT = Path(".nexus_store")
 
 
+def caller_key(root_id: str, caller: tuple[str, str] | None) -> str | None:
+    """Correlate only within one leader. Never persist a raw client identifier."""
+    if not caller:
+        return None
+    source, value = caller
+    digest = hashlib.sha256(f"{root_id}:{source}:{value}".encode()).hexdigest()
+    return f"{source}:{digest[:32]}"
+
+
 class NexusStorage:
     def __init__(self, db_path: Path = DB_PATH, artifact_root: Path = ARTIFACT_ROOT):
         self.db_path = Path(db_path)
@@ -104,13 +113,76 @@ class NexusStorage:
                 if col not in task_cols:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} TEXT")
 
+            for field, kind in (("caller_ref", "TEXT"), ("last_activity_at", "REAL"), ("watch_from", "REAL")):
+                if field not in task_cols:
+                    conn.execute(f"ALTER TABLE tasks ADD COLUMN {field} {kind}")
+            if "watch_from" not in task_cols:
+                conn.execute("""
+                    UPDATE tasks SET watch_from=updated_at,
+                    last_activity_at=(SELECT MAX(created_at) FROM task_events e WHERE e.task_id=tasks.task_id
+                                      AND e.event_type IN ('progress','followup_question','final_answer'))
+                    WHERE parent_task_id IS NOT NULL
+                """)
             if "chat_sync" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN chat_sync TEXT NOT NULL DEFAULT 'silent'")
             if "is_leader" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN is_leader INTEGER NOT NULL DEFAULT 0")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_worker ON tasks(parent_task_id,worker_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_worker_watch ON tasks(watch_from) "
+                         "WHERE status='running' AND parent_task_id IS NOT NULL")
 
-    def register_worker(self, leader_id: str, worker_id: str, name: str, assignment: str) -> dict:
+    def resolve_write(self, task_id: str, caller: tuple[str, str] | None, worker_id: str | None,
+                      name: str | None, assignment: str | None) -> str:
+        """A worker can address its own task, or send its first write to a leader."""
+        with closing(self._conn()) as conn:
+            task = conn.execute(
+                "SELECT task_id, parent_task_id, worker_id, caller_ref, status, is_leader FROM tasks WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if not task:
+                raise ValueError("task_not_found")
+            if task["status"] in ("completed", "cancelled", "timed_out"):
+                raise ValueError("task_closed")
+            if task["parent_task_id"]:
+                if worker_id and worker_id != task["worker_id"]:
+                    raise ValueError("worker_id does not match task")
+                if caller and not task["caller_ref"]:
+                    parent = task["parent_task_id"]
+                    ref = caller_key(parent, caller)
+                    with conn:
+                        conn.execute("""
+                            UPDATE tasks SET caller_ref=? WHERE task_id=? AND caller_ref IS NULL
+                            AND EXISTS(SELECT 1 FROM tasks WHERE task_id=? AND caller_ref<>?
+                                       AND caller_ref LIKE ?)
+                        """, (ref, task_id, parent, ref, caller[0] + ":%"))
+                return task_id
+            ref = caller_key(task_id, caller)
+            baseline = task["caller_ref"]
+            # Only compare like identifiers. A session, request or turn is not a worker.
+            distinct = bool(ref and ref != baseline and (
+                (baseline and ref.split(":")[0] == baseline.split(":")[0])
+                or caller[0] in {"worker_id", "workerId", "openai/worker_id", "openai/workerId"}
+            ))
+            if not worker_id:
+                if not (distinct and task["is_leader"]):
+                    return task_id
+                match = conn.execute("SELECT worker_id FROM tasks WHERE parent_task_id=? AND caller_ref=?",
+                                     (task_id, ref)).fetchall()
+                if len(match) > 1:
+                    raise ValueError("ambiguous caller, supply worker_id")
+                if not match:
+                    # An explicit assignment may already use the client's native ID.
+                    match = conn.execute("SELECT worker_id FROM tasks WHERE parent_task_id=? AND worker_id=?",
+                                         (task_id, caller[1])).fetchall()
+                worker_id = match[0][0] if match else "auto-" + ref.split(":")[1]
+        label = name or (f"Worker {worker_id[5:11]}" if worker_id.startswith("auto-") else worker_id)
+        worker = self.register_worker(task_id, worker_id, label, assignment or label, ref if distinct else None)
+        if worker["status"] in ("completed", "cancelled", "timed_out"):
+            raise ValueError("worker_closed: use a new worker_id for a new run")
+        return worker["task_id"]
+
+    def register_worker(self, leader_id: str, worker_id: str, name: str, assignment: str,
+                        caller_ref: str | None = None) -> dict:
         """Track an already spawned worker. Never enqueue it for a second execution."""
         if not all(isinstance(v, str) and v.strip() for v in (leader_id, worker_id, name, assignment)):
             raise ValueError("Worker registration requires nonempty strings")
@@ -121,6 +193,9 @@ class NexusStorage:
                 (leader_id, worker_id),
             ).fetchone()
             if existing:
+                if caller_ref:
+                    conn.execute("UPDATE tasks SET caller_ref=COALESCE(caller_ref,?) WHERE task_id=?",
+                                 (caller_ref, existing["task_id"]))
                 return dict(existing)
             leader = conn.execute("SELECT * FROM tasks WHERE task_id=?", (leader_id,)).fetchone()
             if not leader or leader["parent_task_id"] or leader["status"] not in ("running", "waiting_followup"):
@@ -134,6 +209,7 @@ class NexusStorage:
                 VALUES (?,?,?,?,?,?,?,?,?,?,'running',?,?,?)
             """, (tid, leader_id, worker_id, name, assignment, leader["batch_id"], leader["channel"],
                   leader["environment"], leader["model"], leader["reasoning_effort"], now, now, leader["chat_sync"]))
+            conn.execute("UPDATE tasks SET caller_ref=?, watch_from=? WHERE task_id=?", (caller_ref, now, tid))
             return {"task_id": tid, "status": "running", "chat_sync": leader["chat_sync"]}
 
     def _write_artifact_file(self, task_id: str, direction: str, filename: str, content_b64: str) -> tuple[str, int, str]:
@@ -195,7 +271,7 @@ class NexusStorage:
                 created.append({"task_id": task_id, "lane_id": lane_id, "channel": channel, "status": "queued"})
         return batch_id, created
 
-    def claim_pending_for_dot(self, channel: str = "default", limit: int = 6) -> dict[str, Any]:
+    def claim_pending_for_dot(self, channel: str = "default", limit: int = 6, caller=None) -> dict[str, Any]:
         """Claim newly queued tasks and undelivered control events for Dot."""
         now = time.time()
         with closing(self._conn()) as conn, conn:
@@ -211,8 +287,8 @@ class NexusStorage:
             new_tasks = []
             for r in rows:
                 conn.execute(
-                    "UPDATE tasks SET status = 'running', updated_at = ? WHERE task_id = ?",
-                    (now, r["task_id"]),
+                    "UPDATE tasks SET status = 'running', updated_at = ?, caller_ref = ? WHERE task_id = ?",
+                    (now, caller_key(r["task_id"], caller), r["task_id"]),
                 )
                 files = conn.execute(
                     """
@@ -223,6 +299,7 @@ class NexusStorage:
                     (r["task_id"],),
                 ).fetchall()
                 item = dict(r)
+                item.pop("caller_ref", None)
                 item["status"] = "running"
                 item["attached_files"] = [dict(f) for f in files]
                 new_tasks.append(item)
@@ -235,13 +312,13 @@ class NexusStorage:
         with closing(self._conn()) as conn, conn:
             updated = conn.execute("""
                 UPDATE tasks SET chat_sync=? WHERE task_id=? AND parent_task_id IS NULL
-                AND status IN ('queued','running','waiting_followup')
+                AND status IN ('queued','running','stalled','waiting_followup')
             """, (mode, task_id))
             if not updated.rowcount:
                 return False
             conn.execute("""
                 UPDATE tasks SET chat_sync=? WHERE parent_task_id=?
-                AND status IN ('running','waiting_followup')
+                AND status IN ('running','stalled','waiting_followup')
             """, (mode, task_id))
             return True
 
@@ -253,7 +330,7 @@ class NexusStorage:
     def active_workers(self, task_id: str) -> list[str]:
         with closing(self._conn()) as conn:
             return [r[0] for r in conn.execute(
-                "SELECT task_id FROM tasks WHERE parent_task_id=? AND status IN ('running','waiting_followup')",
+                "SELECT task_id FROM tasks WHERE parent_task_id=? AND status IN ('running','stalled','waiting_followup')",
                 (task_id,),
             )]
 
@@ -295,6 +372,42 @@ class NexusStorage:
 
         return control_events
 
+    @staticmethod
+    def _record_activity(conn, task_id, now):
+        # Polling, duplicate updates and human input must not conceal a silent worker.
+        conn.execute("""
+            UPDATE tasks SET last_activity_at=?, watch_from=?, updated_at=?,
+              status=CASE WHEN status='stalled' THEN 'running' ELSE status END
+            WHERE task_id=? AND parent_task_id IS NOT NULL
+        """, (now, now, now, task_id))
+        conn.execute("""
+            UPDATE tasks SET updated_at=? WHERE task_id=(SELECT parent_task_id FROM tasks WHERE task_id=?)
+            AND status='running'
+        """, (now, task_id))
+
+    def stalled_workers(self, leader_id):
+        with closing(self._conn()) as conn:
+            return [dict(row) for row in conn.execute("""
+                SELECT task_id, worker_id, lane_id, last_activity_at, created_at FROM tasks
+                WHERE parent_task_id=? AND status='stalled'
+            """, (leader_id,))]
+
+    def mark_stalled(self, seconds: int) -> list[dict]:
+        now = time.time()
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute("""
+                SELECT task_id,parent_task_id,worker_id,last_activity_at FROM tasks
+                WHERE parent_task_id IS NOT NULL AND status='running' AND watch_from<=?
+            """, (now-seconds,)).fetchall()
+            for row in rows:
+                conn.execute("UPDATE tasks SET status='stalled' WHERE task_id=?", (row["task_id"],))
+                conn.execute("""
+                    INSERT INTO task_events(task_id,event_type,payload_json,delivered_to_dot,created_at)
+                    VALUES (?,'stalled',?,1,?)
+                """, (row["task_id"], json.dumps({"seconds":seconds}), now))
+            return [dict(row) for row in rows]
+
     def add_event(
         self,
         task_id: str,
@@ -315,6 +428,10 @@ class NexusStorage:
                     (task_id, event_type, json.dumps(payload, ensure_ascii=False), idempotency_key, delivered_to_dot, now),
                 )
                 conn.execute("UPDATE tasks SET updated_at = ? WHERE task_id = ?", (now, task_id))
+                if event_type in ("progress", "followup_question", "final_answer"):
+                    self._record_activity(conn, task_id, now)
+                elif event_type == "followup_answer":
+                    conn.execute("UPDATE tasks SET watch_from=? WHERE task_id=?", (now, task_id))
                 return True
             except sqlite3.IntegrityError:
                 return False
@@ -368,7 +485,7 @@ class NexusStorage:
             if dashboard:
                 tail = """
                     WHERE is_leader=1 OR parent_task_id IS NOT NULL
-                       OR status IN ('running','queued','waiting_followup')
+                       OR status IN ('running','stalled','queued','waiting_followup')
                        OR task_id IN (SELECT task_id FROM tasks WHERE is_leader=0 AND parent_task_id IS NULL
                                       ORDER BY created_at DESC, rowid ASC LIMIT ?)
                     ORDER BY created_at DESC, rowid ASC
@@ -381,13 +498,15 @@ class NexusStorage:
             """ if dashboard else ""
             rows = conn.execute(
                 f"""
-                SELECT task_id, is_leader, parent_task_id, worker_id, batch_id, lane_id, channel, substr(prompt, 1, 200) AS prompt,
+                SELECT task_id, is_leader, parent_task_id, worker_id, last_activity_at, caller_ref, batch_id, lane_id, channel, substr(prompt, 1, 200) AS prompt,
                        status, model, reasoning_effort, used_model, used_effort, created_at, updated_at
                 {extra} FROM tasks {tail}
                 """,
                 (limit,),
             ).fetchall()
             summaries = [dict(r) for r in rows]
+            for summary in summaries:
+                summary["identity_source"] = (summary.pop("caller_ref") or "").split(":")[0] or None
             if dashboard:
                 for item in summaries:
                     payload = json.loads(item.pop("latest") or "{}")
@@ -407,7 +526,9 @@ class NexusStorage:
                 placeholders = ",".join("?" for _ in batch)
                 where = f"WHERE task_id IN ({placeholders})"
                 for row in conn.execute(f"SELECT * FROM tasks {where}", batch):
-                    results[row["task_id"]] = dict(row, events=[], artifacts=[])
+                    data = dict(row, events=[], artifacts=[])
+                    data["identity_source"] = (data.pop("caller_ref") or "").split(":")[0] or None
+                    results[row["task_id"]] = data
                 for row in conn.execute(
                     f"SELECT task_id, id, event_type, payload_json, delivered_to_dot, created_at FROM task_events "
                     f"{where} ORDER BY task_id, id", batch
@@ -418,6 +539,8 @@ class NexusStorage:
                     if event["event_type"] in ("supplement", "followup_answer", "cancel_request"):
                         event["delivered"] = bool(delivered)
                     event["payload"] = json.loads(event.pop("payload_json"))
+                    if task["parent_task_id"]:
+                        event["worker_id"] = task["worker_id"]
                     task["events"].append(event)
                 for row in conn.execute(
                     f"SELECT task_id, id, direction, filename, size_bytes, sha256, description, created_at "
@@ -450,6 +573,8 @@ class NexusStorage:
                 (task_id, direction, safe_name, rel_path, size_bytes, sha256, description, now),
             )
             conn.execute("UPDATE tasks SET updated_at = ? WHERE task_id = ?", (now, task_id))
+            if direction == "from_dot":
+                self._record_activity(conn, task_id, now)
         return {"filename": safe_name, "size_bytes": size_bytes, "sha256": sha256}
 
     def get_artifact(self, task_id: str, direction: str, filename: str) -> dict[str, Any] | None:
@@ -514,8 +639,10 @@ class NexusStorage:
         now = time.time()
         recovered: list[str] = []
         with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
-                "SELECT task_id FROM tasks WHERE status = 'running' AND updated_at < ?",
+                """SELECT task_id FROM tasks WHERE status IN ('running','stalled')
+                   AND CASE WHEN parent_task_id IS NULL THEN updated_at ELSE watch_from END <= ?""",
                 (cutoff,),
             ).fetchall()
             for r in rows:
@@ -543,7 +670,7 @@ class NexusStorage:
                 SELECT task_id FROM tasks
                 WHERE status IN ('completed', 'cancelled', 'timed_out') AND updated_at < ?
                   AND NOT EXISTS (SELECT 1 FROM tasks w WHERE w.parent_task_id=tasks.task_id
-                                  AND (w.updated_at >= ? OR w.status IN ('running','queued','waiting_followup')))
+                                  AND (w.updated_at >= ? OR w.status IN ('running','stalled','queued','waiting_followup')))
                 """,
                 (cutoff, cutoff),
             ).fetchall()

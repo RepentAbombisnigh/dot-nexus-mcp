@@ -65,7 +65,31 @@
 
 - **리더**에서 전체 진행 보고를 확인하고, **활성 워커**에서 역할과 최근 보고를 확인합니다. 카드를 누르면 해당 작업에만 추가 요청을 보낼 수 있습니다.
 - **워커 기록**을 펼치면 완료·취소·응답 없음으로 끝난 워커의 결과가 나옵니다. 기본 보관 기간은 30일입니다. 새 워커는 같은 역할이어도 새 실행 ID로 등록합니다.
-- Dot이 실제로 만든 워커를 `register_worker`로 등록해야 표시됩니다. 보고되지 않은 내부 에이전트는 감지할 수 없습니다. **Persistent**는 계정에서 지원할 때 적용할 추론 요청이며, 실제 적용값은 Dot의 보고를 확인하세요.
+- **Persistent**는 계정에서 지원할 때 적용할 추론 요청이며, 실제 적용값은 Dot의 보고를 확인하세요.
+
+### 워커 자동 등록과 정체 감지
+
+- 워커가 첫 진행 보고, 질문, 파일 업로드, 완료 또는 취소 시 리더의 `task_id`와 실행별 `worker_id`를 보내면 자동으로 등록됩니다. 이후에는 반환된 워커 `task_id`를 사용하세요. 같은 역할을 다시 실행할 때는 새 `worker_id`를 지정하세요.
+- 리더가 배정할 때 `report_progress`에 `assigned_workers`를 포함하면 한 번도 보고하지 않은 워커도 확인할 수 있습니다. 기존 `register_worker`도 지원합니다. 배정 정보도 없고 보고도 없는 워커는 서버에서 감지할 수 없습니다.
+- 왼쪽 **감지된 호출 ID**는 서버가 관찰한 식별자 종류입니다. 리더가 작업을 가져갈 때와 같은 종류의 ID가 다른 값으로 들어오면 별도 워커로 추적합니다. 워커 전용 ID는 리더의 ID가 없어도 사용할 수 있습니다. 워커 상세에서 실제 식별 기준을 확인하세요. 같은 스레드를 공유하거나 ID가 바뀌는 환경은 명시적인 `worker_id`를 사용하세요.
+- 기본 3분 동안 보고가 없으면 **작업 정체**로 표시합니다. 리더의 `check_controls`, `report_progress`, `get_task` 응답에 `stalled_workers`가 나타납니다. 새 보고나 파일이 오면 진행 중으로 복구하고 10분간 신호가 없으면 시간 초과로 종료합니다. 사용자 답변을 기다리는 시간은 제외하며 지시 조회와 중복 보고는 활동으로 세지 않습니다. 실제 감지는 다음 점검 때 이루어집니다.
+- 업데이트 후 서버를 재시작하고 MCP 도구 목록을 새로 고친 뒤 4단계 시작 문장을 다시 보내세요. 실제 Dot이 워커별 고유 ID를 보내는지는 연결 환경에 따라 확인해야 합니다.
+
+리더의 `report_progress` 인수 예시
+
+```json
+{
+  "task_id": "task_LEADER",
+  "message": "Checking prices and delivery dates",
+  "idempotency_key": "assigned-1",
+  "assigned_workers": [
+    {"worker_id":"pricing-1", "name":"Pricing", "assignment":"Compare unit prices"},
+    {"worker_id":"dates-1", "name":"Delivery", "assignment":"Check arrival dates"}
+  ]
+}
+```
+
+[ChatGPT 메타데이터](https://developers.openai.com/plugins/reference)의 `openai/session`은 대화 ID이므로 워커 구분에 쓰지 않습니다. [Codex 스레드 정보](https://github.com/openai/codex/blob/main/codex-rs/tui/src/dynamic_tools_mcp.rs)의 `threadId` 또는 `x-codex-turn-metadata.thread_id`를 지원합니다. 호출자 ID는 리더별 해시로 저장하고 인증에는 쓰지 않습니다.
 
 ## 작업 중 방향 바꾸기
 
@@ -169,7 +193,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 > dot-nexus-mcp의 get_current_user를 호출해. 먼저 dashboard_url을 ‘작업 대시보드 열기’ 링크로 보여주고 서버를 실행한 컴퓨터에서 열라고 안내해. 그다음 channel="default"로 poll_tasks(wait_seconds=25)를 반복해.
 >
 > - 작업마다 최신 chat_instruction을 따라. 대시보드 보고는 계속하고, 허용된 내용만 이 대화에 일반 메시지로도 작성해. 비밀 키와 첨부 원문은 제외해.
-> - orchestration과 steering을 따라. 워커마다 register_worker로 등록하고 반환된 task_id로 진행과 종료를 보고해. 단계마다 check_controls(step_complete=true)를 호출하고 모든 control_events를 바로 확인해서 report_progress로 알려줘.
+> - 리더는 배정 즉시 report_progress에 assigned_workers를 포함해. 워커는 첫 보고에 리더 task_id와 실행별 worker_id를 보내고 이후 반환된 task_id를 사용해. check_controls의 stalled_workers를 확인하고 단계마다 step_complete=true로 지시를 확인해.
 > - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.
 > - report_progress와 reply_to_app에는 실제로 쓴 모델과 추론 정도를 used_model, used_effort로 적어줘. 모르면 추측하지 말고 비워둬.
 > - attached_files가 있으면 download_attached_file로 읽고, 진행 상황은 report_progress로 보고해.
@@ -213,6 +237,8 @@ flowchart LR
 | 환경 변수 | 기본값 | 용도 |
 | --- | --- | --- |
 | `DOT_NEXUS_PORT` | `8765` | 서버 포트 |
+| `DOT_NEXUS_STALL_SEC` | `180` | 워커 정체 경고까지의 초. 0이면 경고 해제 |
+| `DOT_NEXUS_JANITOR_INTERVAL_SEC` | `60` | 정체·시간 초과 점검 간격(초) |
 | `DOT_NEXUS_STUCK_TIMEOUT_SEC` | `600` | 소식 없는 작업을 멈추기까지의 시간(초) |
 | `DOT_NEXUS_PRUNE_DAYS` | `30` | 끝난 작업 보관 일수 |
 

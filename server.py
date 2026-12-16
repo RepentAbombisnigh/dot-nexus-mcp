@@ -17,11 +17,12 @@ from storage import NexusStorage
 
 HOST = os.getenv("DOT_NEXUS_HOST", "127.0.0.1")
 PORT = int(os.getenv("DOT_NEXUS_PORT", "8765"))
+STALL_SEC = int(os.getenv("DOT_NEXUS_STALL_SEC", "180"))
 STUCK_TIMEOUT_SEC = int(os.getenv("DOT_NEXUS_STUCK_TIMEOUT_SEC", "600"))
 PRUNE_DAYS = int(os.getenv("DOT_NEXUS_PRUNE_DAYS", "30"))
 JANITOR_INTERVAL_SEC = int(os.getenv("DOT_NEXUS_JANITOR_INTERVAL_SEC", "60"))
 
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 DASHBOARD_HTML = Path(__file__).resolve().parent / "nexus_web" / "dashboard.html"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -39,7 +40,7 @@ task_versions: dict[str, int] = {}
 
 sse_subscribers: list[asyncio.Queue] = []
 
-ACTIONABLE_STATUSES = {"completed", "waiting_followup", "cancelled", "timed_out"}
+ACTIONABLE_STATUSES = {"stalled", "completed", "waiting_followup", "cancelled", "timed_out"}
 
 
 async def _notify_dot(channel: str) -> None:
@@ -70,6 +71,11 @@ async def _janitor_loop() -> None:
     while True:
         try:
             await asyncio.sleep(JANITOR_INTERVAL_SEC)
+            if 0 < STALL_SEC < STUCK_TIMEOUT_SEC:
+                for alert in store.mark_stalled(STALL_SEC):
+                    event = {"type": "stalled", **alert}
+                    await _notify_agent(alert["task_id"], event)
+                    await _notify_agent(alert["parent_task_id"], event)
             recovered = store.recover_stuck_tasks(timeout_seconds=STUCK_TIMEOUT_SEC)
             for tid in recovered:
                 await _notify_agent(tid, {"type": "timed_out", "task_id": tid})
@@ -129,17 +135,45 @@ USED_SETTINGS_SCHEMA = {
     },
 }
 
+WORKER_WRITES = {"report_progress", "ask_followup", "upload_artifact", "reply_to_app", "cancel_request"}
+WORKER_FIELDS = {
+    "worker_id": {"type": "string", "minLength": 1,
+                  "description": "When writing for a worker, use the leader task_id plus this stable per-run ID. "
+                                 "The first write creates the worker. Reuse the returned task_id."},
+    "worker_name": {"type": "string", "description": "Worker role for the sidebar."},
+    "assignment": {"type": "string", "description": "Work delegated to this worker."},
+}
+
+
+def caller_identity(meta, headers):
+    """Best-effort correlation, never authorization. Ignore user, session, request and turn IDs."""
+    meta = meta if isinstance(meta, dict) else {}
+    for key in ("openai/worker_id", "openai/workerId", "worker_id", "workerId",
+                "openai/agent_id", "openai/agentId", "agent_id", "agentId", "threadId", "thread_id"):
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            return ("thread" if key in ("threadId", "thread_id") else key, value.strip())
+    turn = meta.get("x-codex-turn-metadata") or headers.get("x-codex-turn-metadata")
+    if isinstance(turn, str):
+        try:
+            turn = json.loads(turn)
+        except (ValueError, RecursionError):
+            return None
+    thread = turn.get("thread_id") if isinstance(turn, dict) else None
+    return ("thread", thread.strip()) if isinstance(thread, str) and thread.strip() else None
+
+
 DOT_MCP_TOOLS = [
     {
         "name": "check_controls",
-        "description": "Immediately fetch pending instructions for this task and its workers. "
+        "description": "Fetch pending instructions and inspect stalled_workers for this leader. "
                        "Set step_complete=true only at step boundaries to also collect queued instructions in order.",
         "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"},
             "step_complete": {"type": "boolean", "default": False}}, "required": ["task_id"]},
     },
     {
         "name": "register_worker",
-        "description": "Register each newly spawned agent under its root leader. Reuse worker_id only for retries. "
+        "description": "Optionally declare a worker before its first update to track missing first reports. Reuse worker_id only for retries. "
                        "Use returned task_id for report_progress, ask_followup, reply_to_app or cancel_request.",
         "inputSchema": {
             "type": "object",
@@ -191,7 +225,8 @@ DOT_MCP_TOOLS = [
     },
     {
         "name": "report_progress",
-        "description": "Report the current step for the sidebar. Inspect returned control_events and acknowledge instructions immediately.",
+        "description": "Report progress. Use task_id=leader ID plus worker_id on a worker's first write, "
+                       "then reuse its returned task_id. Inspect stalled_workers and control_events.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -199,6 +234,13 @@ DOT_MCP_TOOLS = [
                 "message": {"type": "string"},
                 "idempotency_key": {"type": "string"},
                 "lane_id": {"type": "string"},
+                "assigned_workers": {
+                    "type": "array", "maxItems": 100,
+                    "description": "Leader only. List delegated runs here to detect workers that never report.",
+                    "items": {"type": "object", "required": ["worker_id", "name", "assignment"],
+                              "properties": {k: {"type": "string", "minLength": 1}
+                                             for k in ("worker_id", "name", "assignment")}},
+                },
                 **USED_SETTINGS_SCHEMA,
             },
             "required": ["task_id", "message", "idempotency_key"],
@@ -273,6 +315,11 @@ DOT_MCP_TOOLS = [
 ]
 
 
+for _tool in DOT_MCP_TOOLS:
+    if _tool["name"] in WORKER_WRITES:
+        _tool["inputSchema"]["properties"].update(WORKER_FIELDS)
+
+
 CHAT_GUIDANCE = {
     "silent": "Use Nexus tools only. Do not mirror this task in the Dot chat.",
     "summary": (
@@ -293,8 +340,8 @@ def _chat_policy(mode: str) -> dict[str, str]:
     return {"chat_sync": mode, "chat_instruction": instruction}
 
 
-def _claim_for_dot(channel: str, limit: int) -> dict[str, Any]:
-    payload = store.claim_pending_for_dot(channel=channel, limit=limit)
+def _claim_for_dot(channel: str, limit: int, caller=None) -> dict[str, Any]:
+    payload = store.claim_pending_for_dot(channel=channel, limit=limit, caller=caller)
     if payload["control_events"]:
         _broadcast({"type": "controls_delivered"})
     for task in payload["new_tasks"]:
@@ -311,8 +358,11 @@ def _claim_for_dot(channel: str, limit: int) -> dict[str, Any]:
         )
         if task["is_leader"]:
             task["orchestration"] = (
-                "Act as leader. Delegate suitable work to native workers, register each immediately "
-                "via register_worker(leader_id=your task_id, worker_id=unique per run, name=short role, assignment). "
+                "Act as leader. Delegate suitable work. Assign a unique worker_id per run, include assigned_workers "
+                "in your first report_progress after delegation, and pass each worker your task_id and its worker_id. "
+                "Workers can write using the leader task_id plus worker_id and worker_name without register_worker. "
+                "Reuse each returned task_id. Inspect stalled_workers on check_controls and report_progress, "
+                "and investigate or cancel abandoned runs. Do not report fictitious progress. "
                 "Report progress for leader and each active worker regularly. Use each returned task_id "
                 "for worker updates and reply_to_app on completion or cancel_request on stop. "
                 "Check control_events for all IDs. Synthesize results and reply to the leader last. "
@@ -329,8 +379,36 @@ def _controls(task_id: str, include_queue: bool = False, *, heartbeat: bool = Fa
     return events
 
 
-async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    result = await _run_dot_tool(name, args)
+async def _handle_dot_tool_call(name: str, args: dict[str, Any], caller=None) -> dict[str, Any]:
+    assigned = []
+    if name in WORKER_WRITES:
+        schema = next(t["inputSchema"] for t in DOT_MCP_TOOLS if t["name"] == name)
+        if any(not isinstance(args.get(k), str) for k in schema["required"]):
+            raise ValueError("Missing or invalid write fields")
+        if "worker_id" in args and (not isinstance(args["worker_id"], str) or not args["worker_id"].strip()):
+            raise ValueError("Invalid worker_id")
+        roster = args.get("assigned_workers", [])
+        if not isinstance(roster, list) or len(roster) > 100 or any(
+            not isinstance(w, dict) or any(not isinstance(w.get(k), str) or not w[k].strip()
+                                           for k in ("worker_id", "name", "assignment")) for w in roster
+        ):
+            raise ValueError("Invalid assigned_workers")
+        if roster and (name != "report_progress" or "worker_id" in args):
+            raise ValueError("Only a leader can declare assigned_workers")
+        target = store.resolve_write(args["task_id"], None if roster else caller, args.get("worker_id"),
+                                     args.get("worker_name"), args.get("assignment"))
+        args = {**args, "task_id": target}
+        if roster:
+            for w in roster:
+                worker = store.register_worker(target, w["worker_id"], w["name"], w["assignment"])
+                assigned.append({"worker_id": w["worker_id"], "task_id": worker["task_id"]})
+    result = await _run_dot_tool(name, args, caller)
+    if name in WORKER_WRITES:
+        result["task_id"] = args["task_id"]
+    if assigned:
+        result["assigned_workers"] = assigned
+    if name in ("check_controls", "report_progress", "get_task"):
+        result["stalled_workers"] = store.stalled_workers(args["task_id"])
     for event in result.get("control_events", []):
         event.update(_chat_policy(event["chat_sync"]))
     if name in {"register_worker", "check_controls", "report_progress", "ask_followup",
@@ -343,7 +421,7 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, An
     return result
 
 
-async def _run_dot_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+async def _run_dot_tool(name: str, args: dict[str, Any], caller=None) -> dict[str, Any]:
     if name == "get_current_user":
         print(f"Dot MCP connected | Dashboard: {dashboard_url()}", flush=True)
         return {
@@ -371,7 +449,7 @@ async def _run_dot_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
         # Record version BEFORE DB check to prevent lost-wakeup race condition
         observed_ver = dot_channel_versions.get(channel, 0)
-        payload = _claim_for_dot(channel, limit)
+        payload = _claim_for_dot(channel, limit, caller)
         if payload["new_tasks"] or payload["control_events"] or wait_seconds == 0:
             return payload
 
@@ -387,7 +465,7 @@ async def _run_dot_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         finally:
             dot_presence["active_polls"] -= 1
             dot_presence["last_seen"] = time.time()
-        return _claim_for_dot(channel, limit)
+        return _claim_for_dot(channel, limit, caller)
 
     if name == "get_task":
         task = store.get_task(args["task_id"])
@@ -433,8 +511,8 @@ async def _run_dot_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload={"question": args["question"]},
             idempotency_key=args["idempotency_key"],
         )
-        store.set_task_status(args["task_id"], "waiting_followup")
         if inserted:
+            store.set_task_status(args["task_id"], "waiting_followup")
             await _notify_agent(args["task_id"], {"type": "followup_question", "task_id": args["task_id"], "question": args["question"]})
         return {"ok": True, "status": "waiting_followup"}
 
@@ -515,7 +593,10 @@ async def dot_mcp_endpoint(request: Request) -> Response:
         tool_args = params.get("arguments") or {}
         dot_presence["last_seen"] = time.time()
         try:
-            result = await _handle_dot_tool_call(tool_name, tool_args)
+            caller = caller_identity(params.get("_meta"), request.headers)
+            if caller:
+                dot_presence["identity_source"] = caller[0]
+            result = await _handle_dot_tool_call(tool_name, tool_args, caller)
             return JSONResponse({
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -578,7 +659,7 @@ class WaitRequest(BaseModel):
     wait_seconds: int = Field(default=20, ge=0, le=55)
     only_actionable: bool = Field(
         default=True,
-        description="If True, wake up immediately when any task enters completed/waiting_followup/cancelled/timed_out.",
+        description="If True, wake up immediately when any task enters completed/waiting_followup/stalled/cancelled/timed_out.",
     )
 
 
@@ -684,6 +765,7 @@ async def api_status() -> dict[str, Any]:
     last_seen = dot_presence["last_seen"]
     return {
         "version": VERSION,
+        "identity_source": dot_presence.get("identity_source"),
         "dot_waiting": dot_presence["active_polls"] > 0,
         "dot_seconds_since_seen": None if last_seen is None else max(0.0, time.time() - last_seen),
     }
@@ -732,6 +814,8 @@ async def api_answer_followup(task_id: str, body: ControlInput) -> dict[str, Any
     task = store.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="task_not_found")
+    if task["status"] != "waiting_followup":
+        raise HTTPException(status_code=409, detail="not_waiting")
     store.add_event(task_id, "followup_answer", {"answer": body.text}, delivered_to_dot=0)
     store.set_task_status(task_id, "running")
     await _notify_dot(task["channel"])
@@ -744,7 +828,7 @@ async def api_supplement(task_id: str, body: ControlInput) -> dict[str, Any]:
     task = store.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="task_not_found")
-    if task["status"] not in ("running", "queued", "waiting_followup"):
+    if task["status"] not in ("running", "stalled", "queued", "waiting_followup"):
         raise HTTPException(status_code=409, detail="task_closed")
     for f in body.files:
         store.save_artifact(task_id, "to_dot", f.filename, f.content_b64, f.description)

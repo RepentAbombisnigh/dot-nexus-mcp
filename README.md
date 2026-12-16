@@ -65,7 +65,31 @@ Choose **New task → Mode → Create leader** or pass `is_leader: true` to `dis
 
 - Select the leader for overall progress. **Active workers** shows each role and latest update. Select a worker to send it instructions directly.
 - Expand **Worker history** for completed, cancelled and timed-out runs. Default retention is 30 days. Give each new run a distinct worker ID, even for the same role.
-- Dot must call `register_worker` for each agent it spawns. Unreported internal agents are invisible. **Persistent** requests a reasoning effort subject to account support. Check the reported effort for actual use.
+- **Persistent** requests a reasoning effort subject to account support. Check the reported effort for actual use.
+
+### Automatic worker tracking
+
+- Send the leader’s `task_id` and a unique `worker_id` on the first progress report, question, artifact upload, completion or cancellation. Reuse the returned worker `task_id`. Use a new ID for every new run.
+- Include `assigned_workers` in the leader’s `report_progress` to catch missing first reports. Explicit `register_worker` remains supported. A worker that is neither announced nor observed cannot be tracked.
+- **Caller ID observed** shows the identifier type seen by this server. If a write has a different ID of the same type as the leader’s claim, the bridge can track it separately. Dedicated worker IDs can also work without a leader baseline. Check the source in worker details. Use explicit `worker_id` when threads are shared or IDs rotate.
+- After three minutes without a report the worker becomes **Stalled**. Inspect `stalled_workers` in the leader’s `check_controls`, `report_progress` or `get_task` response. Fresh progress or an uploaded artifact restores running status until the ten-minute timeout. Waiting for a human pauses the clock. Polls and duplicate progress do not count. Transitions happen on the next scheduled check.
+- Restart after updating, refresh MCP tools and resend the step 4 starter. Verify the actual identifiers supplied by your Dot connection.
+
+Example leader `report_progress` arguments
+
+```json
+{
+  "task_id": "task_LEADER",
+  "message": "Checking prices and delivery dates",
+  "idempotency_key": "assigned-1",
+  "assigned_workers": [
+    {"worker_id":"pricing-1", "name":"Pricing", "assignment":"Compare unit prices"},
+    {"worker_id":"dates-1", "name":"Delivery", "assignment":"Check arrival dates"}
+  ]
+}
+```
+
+[ChatGPT metadata](https://developers.openai.com/plugins/reference) identifies conversations with `openai/session`. This is never used as a worker ID. The bridge can correlate [Codex thread metadata](https://github.com/openai/codex/blob/main/codex-rs/tui/src/dynamic_tools_mcp.rs) (`threadId` or `x-codex-turn-metadata.thread_id`). It stores a leader-scoped hash of client identifiers and does not use them for authentication.
 
 ## Steering during a run
 
@@ -163,7 +187,7 @@ Paste this into your Dot chat. The dashboard also has a copy button for it.
 > Call get_current_user on dot-nexus-mcp. First show dashboard_url as an “Open task dashboard” link for the computer running the server. Then keep calling poll_tasks(channel="default", wait_seconds=25).
 >
 > - Follow the latest chat_instruction for each task. Keep reporting to Nexus and post allowed updates as visible messages here. Omit secrets and raw attachments.
-> - Follow orchestration and steering. Call register_worker for each worker and use its returned task_id for progress and completion. Call check_controls(step_complete=true) after each step and acknowledge all control_events via report_progress.
+> - Include assigned_workers in the leader’s report_progress when delegating. Workers should send the leader task_id and a unique worker_id on first write, then reuse the returned task_id. Inspect stalled_workers and call check_controls(step_complete=true) after each step.
 > - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 > - In report_progress and reply_to_app, give the model and effort actually used as used_model and used_effort. If you do not know, leave them out instead of guessing.
 > - Read attached_files with download_attached_file and report progress with report_progress.
@@ -207,6 +231,8 @@ flowchart LR
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DOT_NEXUS_PORT` | `8765` | Server port |
+| `DOT_NEXUS_STALL_SEC` | `180` | Seconds before a worker stalls. Set to 0 to disable the warning |
+| `DOT_NEXUS_JANITOR_INTERVAL_SEC` | `60` | Seconds between stall and timeout checks |
 | `DOT_NEXUS_STUCK_TIMEOUT_SEC` | `600` | Silence before a running task is stopped |
 | `DOT_NEXUS_PRUNE_DAYS` | `30` | Days to keep finished tasks |
 

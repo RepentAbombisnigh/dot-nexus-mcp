@@ -65,7 +65,31 @@
 
 - 点击组长查看整体进度。**活跃成员**显示职责及最新进展，点击成员可单独发送指令。
 - 展开**成员历史**查看已完成、已取消或超时的记录，默认保留 30 天。即使角色相同，每次新运行也应使用新的成员 ID。
-- Dot 必须用 `register_worker` 注册每个新成员。未上报的内部代理无法显示。**Persistent** 是推理强度请求，能否使用取决于账号，以实际报告为准。
+- **Persistent** 是推理强度请求，能否使用取决于账号，以实际报告为准。
+
+### 自动跟踪成员
+
+- 首次提交进度、问题、文件、结果或取消请求时，传入组长 `task_id` 和本次运行的 `worker_id` 即可自动注册。后续使用返回的成员 `task_id`。每次新运行请使用新 ID。
+- 组长在分配任务时通过 `report_progress` 发送 `assigned_workers`，即可发现从未汇报的成员。仍支持 `register_worker`。未分配且未汇报的成员无法识别。
+- 左侧显示已检测到的调用方 ID 类型。写入时若与组长领取任务时的 ID 同类型但值不同，可作为独立成员跟踪。专用成员 ID 无需组长基准。详情中可查看识别来源。共享线程或 ID 变化时请显式传入 `worker_id`。
+- 默认 3 分钟没有汇报标记为**任务停滞**，组长可在 `check_controls`、`report_progress` 或 `get_task` 的响应中查看 `stalled_workers`。新进展或上传文件后恢复运行，10 分钟无活动则超时。等待用户回答时暂停计时，轮询和重复报告不算进展。状态在下次检查时更新。
+- 更新后请重启服务、刷新 MCP 工具并重新发送第 4 步的说明。实际 Dot 连接是否提供独立 ID 需现场确认。
+
+组长 `report_progress` 参数示例
+
+```json
+{
+  "task_id": "task_LEADER",
+  "message": "Checking prices and delivery dates",
+  "idempotency_key": "assigned-1",
+  "assigned_workers": [
+    {"worker_id":"pricing-1", "name":"Pricing", "assignment":"Compare unit prices"},
+    {"worker_id":"dates-1", "name":"Delivery", "assignment":"Check arrival dates"}
+  ]
+}
+```
+
+[ChatGPT 元数据](https://developers.openai.com/plugins/reference)中的 `openai/session` 是对话 ID，不用于区分成员。支持 [Codex 线程信息](https://github.com/openai/codex/blob/main/codex-rs/tui/src/dynamic_tools_mcp.rs)中的 `threadId` 和 `x-codex-turn-metadata.thread_id`。调用方标识按组长分别哈希保存，不用于身份认证。
 
 ## 工作中调整方向
 
@@ -163,7 +187,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 > 调用 dot-nexus-mcp 的 get_current_user，先将 dashboard_url 显示为“打开任务面板”链接，提示在运行服务器的电脑上打开。然后循环调用 poll_tasks(channel="default", wait_seconds=25)。
 >
 > - 遵循各任务最新的 chat_instruction。继续向面板汇报，并在当前对话中发出允许的可见消息。不要输出密钥或附件原文。
-> - 遵循 orchestration 和 steering。调用 register_worker 注册每位成员，用返回的 task_id 汇报进度和结果。每步结束调用 check_controls(step_complete=true)，通过 report_progress 确认收到的 control_events。
+> - 组长分配任务时在 report_progress 中提供 assigned_workers。成员首次写入时传入组长 task_id 和本次运行的 worker_id，之后使用返回的 task_id。检查 stalled_workers，每步结束调用 check_controls(step_complete=true)。
 > - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
 > - 在 report_progress 和 reply_to_app 中，用 used_model 和 used_effort 写明实际使用的模型和思考强度。不清楚时请留空，不要猜测。
 > - 有 attached_files 时用 download_attached_file 读取，用 report_progress 汇报进度。
@@ -207,6 +231,8 @@ flowchart LR
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `DOT_NEXUS_PORT` | `8765` | 服务器端口 |
+| `DOT_NEXUS_STALL_SEC` | `180` | 成员停滞提醒秒数，设为 0 关闭提醒 |
+| `DOT_NEXUS_JANITOR_INTERVAL_SEC` | `60` | 停滞与超时检查间隔（秒） |
 | `DOT_NEXUS_STUCK_TIMEOUT_SEC` | `600` | 任务无消息多久后停止（秒） |
 | `DOT_NEXUS_PRUNE_DAYS` | `30` | 已结束任务的保留天数 |
 
