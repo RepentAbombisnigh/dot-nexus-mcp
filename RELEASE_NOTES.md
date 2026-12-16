@@ -1,4 +1,8 @@
-# v0.5.0 — Worker tracking and stall detection
+# v0.5.0 — Worker tracking, stall detection and leader recovery
+
+- Leaders receive recovery notices and must record how they handled timed-out work before submitting a final answer. Refresh MCP tools to discover `resolve_worker_recovery`.
+- 워커가 시간 초과되면 리더가 남은 일을 정리하고 처리 결과를 기록합니다. 새 MCP 도구를 불러오려면 도구 목록을 갱신하세요.
+- 成员超时后由组长处理剩余工作，并在汇总前记录处理结果。请刷新 MCP 工具列表。
 
 - **English** — A first write can register a worker by run ID or a distinct caller ID. Leaders can declare assignments in progress reports. A missed report triggers a recoverable warning after three minutes. See [tracking and limitations](README.md#automatic-worker-tracking).
 - **한국어** — 첫 보고에서 워커를 식별하고, 배정 후 보고가 없는 워커도 추적합니다. 3분 후 정체 경고가 뜨며 새 활동이 있으면 복구됩니다. [설정과 제한 사항](README.ko.md#워커-자동-등록과-정체-감지)

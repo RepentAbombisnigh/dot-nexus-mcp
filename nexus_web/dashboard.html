@@ -199,7 +199,8 @@ input[type=file]::file-selector-button { font: inherit; color: var(--ink); backg
 <div id="toast" role="alert" hidden></div>
 <script>
 const T = {
- ko: { stalled:"작업 정체", lastReport:"최근 보고", noReport:"첫 보고 대기", observed:"감지된 호출 ID", noId:"호출 ID 미감지", trackedBy:"워커 식별 기준", inspect:"배정 또는 마지막 보고 이후 활동이 없습니다. 워커 상태를 확인하세요.",
+ ko: { resumed:"워커 작업 재개", inspectRun:"리더 점검 요청", takeover:"리더 인계 대기", resolved:"리더 처리 완료", reassigned:"재배정",
+  stalled:"작업 정체", lastReport:"최근 보고", noReport:"첫 보고 대기", observed:"감지된 호출 ID", noId:"호출 ID 미감지", trackedBy:"워커 식별 기준", inspect:"배정 또는 마지막 보고 이후 활동이 없습니다. 워커 상태를 확인하세요.",
   syncLabel:"Dot 채팅 동기화", silent:"Silent · 대시보드만", summary:"Summary · 주요 진행과 결과", full:"Full · 지시와 워커별 진행까지", syncHint:"Dot에 표시를 요청합니다. 실제 채팅 반영은 Dot에 달려 있습니다.", syncParent:"리더에서 변경할 수 있습니다.", syncSaved:"채팅 설정 저장됨",
   mode:"작업 방식", single:"일반 작업", leaderMode:"리더 만들기", leader:"리더", worker:"워커", active:"활성 워커", history:"워커 기록", immediate:"즉시 개입", queuedMode:"대기열에 추가", pending:"전달 대기", delivered:"Dot에 전달", modeHint:"다음 확인 때 우선 전달하거나 현재 단계가 끝난 뒤 순서대로 전달합니다.",
   newTask:"새 작업 보내기", fAll:"모든 작업", fOpen:"진행 중", fAsk:"내 답변이 필요한 작업", fClosed:"끝난 작업", back:"← 작업 목록",
@@ -217,12 +218,14 @@ const T = {
   starter:`dot-nexus-mcp의 get_current_user를 호출해. 먼저 dashboard_url을 ‘작업 대시보드 열기’ 링크로 보여주고 서버를 실행한 컴퓨터에서 열라고 안내해. 그다음 channel="default"로 poll_tasks(wait_seconds=25)를 반복해.
 - 작업마다 최신 chat_instruction을 따라. 대시보드 보고는 계속하고, 허용된 내용만 이 대화에 일반 메시지로도 작성해. 비밀 키와 첨부 원문은 제외해.
 - 리더는 배정 즉시 report_progress에 assigned_workers를 포함해. 워커는 첫 보고에 리더 task_id와 실행별 worker_id를 보내고 이후 반환된 task_id를 사용해. check_controls의 stalled_workers를 확인하고 단계마다 step_complete=true로 지시를 확인해.
+- worker_recovery 알림은 리더에게 전달해. 정체된 워커를 점검하고 시간 초과 시 남은 일만 인계받아. recovery_policy를 따르고 resolve_worker_recovery로 처리 결과를 기록한 뒤 종합해.
 - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.
 - report_progress와 reply_to_app에는 실제로 쓴 모델과 추론 정도를 used_model, used_effort로 적어줘. 모르면 추측하지 말고 비워둬.
 - attached_files가 있으면 download_attached_file로 읽고, 진행 상황은 report_progress로 보고해.
 - 확인할 것이 있으면 ask_followup으로 묻고, 답은 poll_tasks의 control_events로 받아.
 - 결과 파일은 upload_artifact, 최종 답변은 reply_to_app으로 보내줘.` },
- en: { stalled:"Stalled", lastReport:"Last report", noReport:"No report yet", observed:"Caller ID observed", noId:"No caller ID observed", trackedBy:"Worker identity", inspect:"No activity since assignment or the last report. Check this worker.",
+ en: { resumed:"Worker resumed", inspectRun:"Leader review requested", takeover:"Awaiting takeover", resolved:"Handled by leader", reassigned:"Reassigned",
+  stalled:"Stalled", lastReport:"Last report", noReport:"No report yet", observed:"Caller ID observed", noId:"No caller ID observed", trackedBy:"Worker identity", inspect:"No activity since assignment or the last report. Check this worker.",
   syncLabel:"Dot chat sync", silent:"Silent · Dashboard only", summary:"Summary · Milestones and results", full:"Full · Instructions and worker updates", syncHint:"Requests visible messages. Actual display depends on Dot.", syncParent:"Change this on the leader.", syncSaved:"Chat preference saved",
   mode:"Mode", single:"Single task", leaderMode:"Create leader", leader:"Leader", worker:"Worker", active:"Active workers", history:"Worker history", immediate:"Intervene now", queuedMode:"Add to queue", pending:"Pending", delivered:"Delivered to Dot", modeHint:"Prioritize at the next check or queue for the end of the step.",
   newTask:"New task", fAll:"All tasks", fOpen:"In progress", fAsk:"Needs my answer", fClosed:"Finished", back:"← All tasks",
@@ -240,12 +243,14 @@ const T = {
   starter:`Call get_current_user on dot-nexus-mcp. First show dashboard_url as an “Open task dashboard” link for the computer running the server. Then keep calling poll_tasks(channel="default", wait_seconds=25).
 - Follow the latest chat_instruction for each task. Keep reporting to Nexus and post allowed updates as visible messages here. Omit secrets and raw attachments.
 - Include assigned_workers in the leader’s report_progress when delegating. Workers should send the leader task_id and a unique worker_id on first write, then reuse the returned task_id. Inspect stalled_workers and call check_controls(step_complete=true) after each step.
+- Route worker_recovery to the leader. Inspect stalled workers, take over unfinished work on timeout and follow recovery_policy. Record the outcome via resolve_worker_recovery before final synthesis.
 - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 - In report_progress and reply_to_app, give the model and effort actually used as used_model and used_effort. If you do not know, leave them out instead of guessing.
 - Read attached_files with download_attached_file and report progress with report_progress.
 - If something is unclear, use ask_followup; the answer arrives in control_events from poll_tasks.
 - Return files with upload_artifact and always finish with reply_to_app.` },
- zh: { stalled:"任务停滞", lastReport:"最近汇报", noReport:"等待首次汇报", observed:"检测到调用方 ID", noId:"未检测到调用方 ID", trackedBy:"成员标识", inspect:"分配任务或上次汇报后无新动态，请检查成员状态。",
+ zh: { resumed:"成员恢复工作", inspectRun:"已请求组长检查", takeover:"等待组长接管", resolved:"组长已处理", reassigned:"已重新分配",
+  stalled:"任务停滞", lastReport:"最近汇报", noReport:"等待首次汇报", observed:"检测到调用方 ID", noId:"未检测到调用方 ID", trackedBy:"成员标识", inspect:"分配任务或上次汇报后无新动态，请检查成员状态。",
   syncLabel:"Dot 聊天同步", silent:"Silent · 仅面板", summary:"Summary · 关键进度和结果", full:"Full · 包括指令和成员进展", syncHint:"向 Dot 请求显示消息，实际显示取决于 Dot。", syncParent:"请在组长任务中更改。", syncSaved:"已保存聊天设置",
   mode:"任务模式", single:"普通任务", leaderMode:"创建组长", leader:"组长", worker:"成员", active:"活跃成员", history:"成员历史", immediate:"立即介入", queuedMode:"加入队列", pending:"等待传递", delivered:"已传给 Dot", modeHint:"下次检查时优先传递，或在当前步骤结束后按顺序传递。",
   newTask:"发送新任务", fAll:"全部任务", fOpen:"进行中", fAsk:"需要我回答", fClosed:"已结束", back:"← 任务列表",
@@ -263,6 +268,7 @@ const T = {
   starter:`调用 dot-nexus-mcp 的 get_current_user，先将 dashboard_url 显示为“打开任务面板”链接，提示在运行服务器的电脑上打开。然后循环调用 poll_tasks(channel="default", wait_seconds=25)。
 - 遵循各任务最新的 chat_instruction。继续向面板汇报，并在当前对话中发出允许的可见消息。不要输出密钥或附件原文。
 - 组长分配任务时在 report_progress 中提供 assigned_workers。成员首次写入时传入组长 task_id 和本次运行的 worker_id，之后使用返回的 task_id。检查 stalled_workers，每步结束调用 check_controls(step_complete=true)。
+- 将 worker_recovery 转交组长，检查停滞成员，超时后仅接管未完成部分。遵循 recovery_policy，并在汇总前用 resolve_worker_recovery 记录结果。
 - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
 - 在 report_progress 和 reply_to_app 中，用 used_model 和 used_effort 写明实际使用的模型和思考强度。不清楚时请留空，不要猜测。
 - 有 attached_files 时用 download_attached_file 读取，用 report_progress 汇报进度。
@@ -410,9 +416,14 @@ function renderList() {
       if (x.is_leader) {
         const count = (children.get(x.task_id) || []).filter(w => w.status === "stalled").length;
         if (count) m.append(el("span", "tag stalled", t("stalled") + " · " + count));
+        const pending = (children.get(x.task_id) || []).filter(w => w.recovery_state === "takeover").length;
+        if (pending && OPEN.includes(x.status)) m.append(el("span", "tag stalled", t("takeover") + " · " + pending));
       }
       const s = settingText(x), line = el("span", "setting", `${t(s.used ? "used" : "requested")}: `);
       line.append(el("b", "", s.used || s.asked)); b.append(el("span", "title", caption), m, line);
+      if (["resolved","reassigned","takeover"].includes(x.recovery_state)) {
+        m.append(el("span", "", t(x.recovery_state)));
+      }
       if (x.pending) m.append(el("strong", "", t("pending")));
       const activity = x.activity || ((x.parent_task_id || x.is_leader) && laneOf(x) ? titleOf(x) : "");
       if (activity && OPEN.includes(x.status)) b.append(el("span", "title activity", activity));
@@ -481,6 +492,9 @@ async function renderDetail() {
     const delivery = " · " + t(e.delivered ? "delivered" : "pending");
     const m = { progress: () => message("progress", t("progress"), at, p.message), followup_question: () => message("ask", t("asks"), at, p.question),
       followup_answer: () => message("me", t("answered") + delivery, at, p.answer), supplement: () => message("me", t(p.mode === "queued" ? "queuedMode" : "immediate") + delivery, at, p.instruction),
+      worker_resumed: () => message("progress", t("resumed"), at, p.name),
+      worker_recovery: () => message("ask", t(p.status === "stalled" ? "inspectRun" : "takeover"), at, p.name),
+      recovery_result: () => message("progress", t(p.action) + " · " + p.name, at, p.message),
       stalled: () => message("ask", t("stalled"), at, t("inspect")),
       final_answer: () => message("final", t("final"), at, p.final_answer), cancel_request: () => message("note", t("wasCancelled"), at, p.reason), timed_out: () => message("note", t("wasTimeout"), at) }[e.event_type];
     if (m) rows.push([at, m()]);

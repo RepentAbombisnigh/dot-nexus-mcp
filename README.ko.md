@@ -91,6 +91,13 @@
 
 [ChatGPT 메타데이터](https://developers.openai.com/plugins/reference)의 `openai/session`은 대화 ID이므로 워커 구분에 쓰지 않습니다. [Codex 스레드 정보](https://github.com/openai/codex/blob/main/codex-rs/tui/src/dynamic_tools_mcp.rs)의 `threadId` 또는 `x-codex-turn-metadata.thread_id`를 지원합니다. 호출자 ID는 리더별 해시로 저장하고 인증에는 쓰지 않습니다.
 
+### 워커가 멈추면 리더가 처리하는 방식
+
+- **3분 정체** — 서버가 리더에게 점검을 요청합니다. 리더는 진행 기록과 파일을 확인하고 기존 워커의 재개를 시도합니다. 새 보고가 도착하면 점검 요청은 해제됩니다.
+- **10분 시간 초과** — 워커 기록을 보존하고 리더에게 남은 작업을 인계합니다. 리더는 직접 마무리하거나, 중복 위험이 없는 경우 새 워커에게 한 차례만 재배정합니다. 기존 워커의 처리 결과를 확인할 수 없는 전송·결제·삭제 등은 반복하지 않고 사용자에게 확인합니다.
+- 리더는 `resolve_worker_recovery`로 결과 요약 또는 대체 워커 ID를 남긴 뒤 최종 결과를 종합합니다. 이 기록은 리더 상세 화면에 표시됩니다. 대체 워커가 또 시간 초과되면 리더가 직접 맡습니다.
+- 서버는 `worker_recovery` 알림을 보내고 미해결 건을 저장합니다. 실제 판단과 작업은 연결된 Dot이 수행합니다. 리더가 끊기면 서버가 대신 모델을 실행하지 않습니다. 서버와 Dot을 다시 연결하고 작업 상태를 확인하세요. 업데이트 시 MCP 도구 목록을 갱신하세요.
+
 ## 작업 중 방향 바꾸기
 
 | 추가 요청 방식 | 전달 시점 |
@@ -194,6 +201,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 >
 > - 작업마다 최신 chat_instruction을 따라. 대시보드 보고는 계속하고, 허용된 내용만 이 대화에 일반 메시지로도 작성해. 비밀 키와 첨부 원문은 제외해.
 > - 리더는 배정 즉시 report_progress에 assigned_workers를 포함해. 워커는 첫 보고에 리더 task_id와 실행별 worker_id를 보내고 이후 반환된 task_id를 사용해. check_controls의 stalled_workers를 확인하고 단계마다 step_complete=true로 지시를 확인해.
+> - worker_recovery 알림은 리더에게 전달해. 정체된 워커를 점검하고 시간 초과 시 남은 일만 인계받아. recovery_policy를 따르고 resolve_worker_recovery로 처리 결과를 기록한 뒤 종합해.
 > - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.
 > - report_progress와 reply_to_app에는 실제로 쓴 모델과 추론 정도를 used_model, used_effort로 적어줘. 모르면 추측하지 말고 비워둬.
 > - attached_files가 있으면 download_attached_file로 읽고, 진행 상황은 report_progress로 보고해.

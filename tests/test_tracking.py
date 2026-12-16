@@ -117,7 +117,7 @@ class TrackingTests(unittest.TestCase):
         tid = self.report(worker_id="existing")["task_id"]
         with closing(self.db._conn()) as conn, conn:
             conn.execute("DROP INDEX idx_worker_watch")
-            for col in ("caller_ref", "watch_from", "last_activity_at"):
+            for col in ("caller_ref", "watch_from", "last_activity_at", "recovery_state"):
                 conn.execute(f"ALTER TABLE tasks DROP COLUMN {col}")
         migrated = NexusStorage(self.db.db_path, self.db.artifact_root)
         task = migrated.get_task(tid)
@@ -129,3 +129,63 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(server.caller_identity({}, {"x-codex-turn-metadata":'{"thread_id":"t"}'}), ("thread","t"))
         self.assertEqual(server.caller_identity({"openai/agentId":"a"}, {}), ("openai/agentId","a"))
         self.assertIsNone(server.caller_identity({"openai/session":"s","turnId":"t","threadId":42}, {}))
+
+    def test_timeout_takeover_survives_restart_and_prevents_early_completion(self):
+        tid = self.report(worker_id="research")["task_id"]
+        stamp = self.db.get_task(tid)["created_at"]
+        with patch("storage.time.time", return_value=stamp+601):
+            alerts = []
+            self.assertEqual(self.db.recover_stuck_tasks(600, alerts), [tid])
+            self.assertEqual(alerts[0]["parent_task_id"], self.leader)
+            self.assertEqual(self.db.get_task(self.leader)["status"], "running")
+        restarted = NexusStorage(self.db.db_path, self.db.artifact_root)
+        with patch.object(server, "store", restarted):
+            alert = self.tool("poll_tasks", wait_seconds=0)["control_events"][0]
+            self.assertEqual(alert["event_type"], "worker_recovery")
+            self.assertEqual(alert["payload"]["worker_task_id"], tid)
+            self.assertIn("recovery_policy", alert)
+            self.assertFalse(self.tool("poll_tasks", wait_seconds=0)["control_events"])
+            remaining = self.tool("check_controls", task_id=self.leader)["worker_recoveries"]
+            self.assertEqual(remaining[0]["last_report"], "working")
+            self.assertEqual(remaining[0]["recovery_state"], "takeover")
+            self.assertEqual(self.tool("reply_to_app", task_id=self.leader, final_answer="early")["status"],
+                             "recovery_required")
+            args = dict(leader_id=self.leader, worker_task_id=tid, summary="Completed the remaining review")
+            self.assertEqual(self.tool("resolve_worker_recovery", **args)["action"], "resolved")
+            self.assertTrue(self.tool("resolve_worker_recovery", **args)["deduplicated"])
+            self.assertTrue(self.tool("reply_to_app", task_id=self.leader, final_answer="done")["ok"])
+            events = self.db.get_task(self.leader)["events"]
+            self.assertEqual(sum(e["event_type"]=="recovery_result" for e in events), 1)
+
+    def test_resumed_or_cancelled_worker_drops_stale_notice(self):
+        tid = self.report(worker_id="paused")["task_id"]
+        self.db.mark_stalled(0)
+        self.report(worker_id="paused", key="resumed")
+        self.assertEqual(self.db.get_task(self.leader)["events"][-1]["event_type"], "worker_resumed")
+        self.assertFalse(self.tool("poll_tasks", wait_seconds=0)["control_events"])
+        self.assertFalse(self.db.pending_recoveries(self.leader))
+        self.db.mark_stalled(0)
+        self.tool("cancel_request", task_id=tid, reason="user stopped")
+        self.assertFalse(self.tool("check_controls", task_id=self.leader)["control_events"])
+        self.assertFalse(self.db.pending_recoveries(self.leader))
+
+    def test_one_replacement_and_no_retry_loop(self):
+        tid = self.report(worker_id="first")["task_id"]
+        self.db.recover_stuck_tasks(0)
+        replacement = self.report(worker_id="replacement")["task_id"]
+        outcome = self.tool("resolve_worker_recovery", leader_id=self.leader, worker_task_id=tid,
+                            replacement_task_id=replacement, summary="Assigned unfinished checks")
+        self.assertEqual(outcome["action"], "reassigned")
+        self.assertEqual(self.db.get_task(tid)["superseded_by"], replacement)
+        self.assertFalse(self.tool("poll_tasks", wait_seconds=0)["control_events"])
+        self.assertEqual(self.db.recover_stuck_tasks(0), [replacement])
+        pending = self.db.pending_recoveries(self.leader)
+        self.assertFalse(pending[0]["can_reassign"])
+        third = self.report(worker_id="third")["task_id"]
+        with self.assertRaises(ValueError):
+            self.db.resolve_recovery(self.leader, replacement, "retry again", third)
+        with self.assertRaises(ValueError):
+            self.db.resolve_recovery("another-leader", replacement, "wrong team")
+        self.db.set_task_status(self.leader, "cancelled")
+        self.assertFalse(self.db.pending_recoveries(self.leader))
+        self.assertFalse(self.tool("poll_tasks", wait_seconds=0)["control_events"])

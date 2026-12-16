@@ -91,6 +91,13 @@
 
 [ChatGPT 元数据](https://developers.openai.com/plugins/reference)中的 `openai/session` 是对话 ID，不用于区分成员。支持 [Codex 线程信息](https://github.com/openai/codex/blob/main/codex-rs/tui/src/dynamic_tools_mcp.rs)中的 `threadId` 和 `x-codex-turn-metadata.thread_id`。调用方标识按组长分别哈希保存，不用于身份认证。
 
+### 成员停止汇报后由组长处理
+
+- **停滞 3 分钟** — 服务通知组长检查进度和文件，尝试让原成员继续。恢复汇报后解除提醒。
+- **超时 10 分钟** — 保留原记录，组长核实已有结果并完成剩余工作，安全时可重新分配一次。发送消息、付款或删除等操作如无法确认结果，应先询问用户，避免重复执行。
+- 组长通过 `resolve_worker_recovery` 记录处理摘要或替代成员任务 ID，再汇总结果。详情页可查看处理记录。替代成员再次超时后由组长直接处理。
+- 服务器保存未处理事项并发送 `worker_recovery` 通知。实际处理需要 Dot 在线。组长断开时请重新连接并检查任务。升级后刷新 MCP 工具。
+
 ## 工作中调整方向
 
 | 模式 | 传递时间 |
@@ -188,6 +195,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 >
 > - 遵循各任务最新的 chat_instruction。继续向面板汇报，并在当前对话中发出允许的可见消息。不要输出密钥或附件原文。
 > - 组长分配任务时在 report_progress 中提供 assigned_workers。成员首次写入时传入组长 task_id 和本次运行的 worker_id，之后使用返回的 task_id。检查 stalled_workers，每步结束调用 check_controls(step_complete=true)。
+> - 将 worker_recovery 转交组长，检查停滞成员，超时后仅接管未完成部分。遵循 recovery_policy，并在汇总前用 resolve_worker_recovery 记录结果。
 > - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
 > - 在 report_progress 和 reply_to_app 中，用 used_model 和 used_effort 写明实际使用的模型和思考强度。不清楚时请留空，不要猜测。
 > - 有 attached_files 时用 download_attached_file 读取，用 report_progress 汇报进度。

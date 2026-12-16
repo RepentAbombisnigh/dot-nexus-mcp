@@ -91,6 +91,13 @@ Example leader `report_progress` arguments
 
 [ChatGPT metadata](https://developers.openai.com/plugins/reference) identifies conversations with `openai/session`. This is never used as a worker ID. The bridge can correlate [Codex thread metadata](https://github.com/openai/codex/blob/main/codex-rs/tui/src/dynamic_tools_mcp.rs) (`threadId` or `x-codex-turn-metadata.thread_id`). It stores a leader-scoped hash of client identifiers and does not use them for authentication.
 
+### When a worker stops reporting
+
+- **Stalled at three minutes** — The server requests a leader review. The leader checks progress and files, then tries to resume the original worker. Fresh activity clears the alert.
+- **Timed out at ten minutes** — The leader reviews partial results, then finishes the missing work directly or assigns it once to a new worker if safe. Uncertain external actions such as sending a message, making a payment or deleting data require clarification before repeating them.
+- The leader records a verified summary or a replacement task ID with `resolve_worker_recovery` before final synthesis. The leader timeline shows the handoff. If the replacement also times out, the leader takes over directly.
+- The server persists outstanding cases and sends `worker_recovery` notices. An active Dot connection is needed to act on them. Reconnect and inspect the task if the leader disconnects. Refresh MCP tools after upgrading.
+
 ## Steering during a run
 
 | Mode | Delivery |
@@ -188,6 +195,7 @@ Paste this into your Dot chat. The dashboard also has a copy button for it.
 >
 > - Follow the latest chat_instruction for each task. Keep reporting to Nexus and post allowed updates as visible messages here. Omit secrets and raw attachments.
 > - Include assigned_workers in the leader’s report_progress when delegating. Workers should send the leader task_id and a unique worker_id on first write, then reuse the returned task_id. Inspect stalled_workers and call check_controls(step_complete=true) after each step.
+> - Route worker_recovery to the leader. Inspect stalled workers, take over unfinished work on timeout and follow recovery_policy. Record the outcome via resolve_worker_recovery before final synthesis.
 > - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 > - In report_progress and reply_to_app, give the model and effort actually used as used_model and used_effort. If you do not know, leave them out instead of guessing.
 > - Read attached_files with download_attached_file and report progress with report_progress.

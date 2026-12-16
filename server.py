@@ -76,7 +76,12 @@ async def _janitor_loop() -> None:
                     event = {"type": "stalled", **alert}
                     await _notify_agent(alert["task_id"], event)
                     await _notify_agent(alert["parent_task_id"], event)
-            recovered = store.recover_stuck_tasks(timeout_seconds=STUCK_TIMEOUT_SEC)
+                    await _notify_dot(alert["channel"])
+            alerts = []
+            recovered = store.recover_stuck_tasks(timeout_seconds=STUCK_TIMEOUT_SEC, alerts=alerts)
+            for alert in alerts:
+                await _notify_agent(alert["parent_task_id"], {"type": "worker_recovery", **alert})
+                await _notify_dot(alert["channel"])
             for tid in recovered:
                 await _notify_agent(tid, {"type": "timed_out", "task_id": tid})
 
@@ -163,7 +168,31 @@ def caller_identity(meta, headers):
     return ("thread", thread.strip()) if isinstance(thread, str) and thread.strip() else None
 
 
+RECOVERY_POLICY = (
+    "Leader: immediately inspect get_task(worker_task_id), its reports, instructions and files. "
+    "Report a brief status and next step to the user via report_progress on your leader ID. "
+    "If stalled, check the native worker and ask it to resume. Do not duplicate its work. "
+    "If it resumed, drop the alert. If timed out, verify what already finished, stop or check the old "
+    "run, then finish only missing work yourself. If safe and can_reassign is true, you may instead "
+    "delegate the unfinished part once to a fresh worker_id and register that real run. "
+    "Never repeat external actions such as sends, purchases or deletions. If their outcome is uncertain, "
+    "use ask_followup. Respect cancellations. Record verified completion or replacement using "
+    "resolve_worker_recovery. Include recovered results and limitations in the final synthesis."
+)
+
+
 DOT_MCP_TOOLS = [
+    {
+        "name": "resolve_worker_recovery",
+        "description": "Leader only. After handling a timeout, record verified work or link a newly registered "
+                       "replacement. Omit replacement_task_id only after completing or verifying the remaining work.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {k: {"type": "string", "minLength": 1}
+                           for k in ("leader_id", "worker_task_id", "summary", "replacement_task_id")},
+            "required": ["leader_id", "worker_task_id", "summary"],
+        },
+    },
     {
         "name": "check_controls",
         "description": "Fetch pending instructions and inspect stalled_workers for this leader. "
@@ -357,12 +386,13 @@ def _claim_for_dot(channel: str, limit: int, caller=None) -> dict[str, Any]:
             "report_progress on the target task and honor cancellations. Never wait for a long poll while busy."
         )
         if task["is_leader"]:
+            task["recovery_policy"] = RECOVERY_POLICY
             task["orchestration"] = (
                 "Act as leader. Delegate suitable work. Assign a unique worker_id per run, include assigned_workers "
                 "in your first report_progress after delegation, and pass each worker your task_id and its worker_id. "
                 "Workers can write using the leader task_id plus worker_id and worker_name without register_worker. "
                 "Reuse each returned task_id. Inspect stalled_workers on check_controls and report_progress, "
-                "and investigate or cancel abandoned runs. Do not report fictitious progress. "
+                "and handle worker_recovery notices automatically. Do not report fictitious progress. "
                 "Report progress for leader and each active worker regularly. Use each returned task_id "
                 "for worker updates and reply_to_app on completion or cancel_request on stop. "
                 "Check control_events for all IDs. Synthesize results and reply to the leader last. "
@@ -409,7 +439,12 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any], caller=None) ->
         result["assigned_workers"] = assigned
     if name in ("check_controls", "report_progress", "get_task"):
         result["stalled_workers"] = store.stalled_workers(args["task_id"])
+        recoveries = store.pending_recoveries(args["task_id"])
+        if recoveries:
+            result.update(recovery_policy=RECOVERY_POLICY, worker_recoveries=recoveries)
     for event in result.get("control_events", []):
+        if event["event_type"] == "worker_recovery":
+            event["recovery_policy"] = RECOVERY_POLICY
         event.update(_chat_policy(event["chat_sync"]))
     if name in {"register_worker", "check_controls", "report_progress", "ask_followup",
                 "reply_to_app", "cancel_request", "get_task"} and "error" not in result:
@@ -433,6 +468,13 @@ async def _run_dot_tool(name: str, args: dict[str, Any], caller=None) -> dict[st
             "transport": "openai-secure-mcp-tunnel",
             "timestamp": time.time(),
         }
+
+    if name == "resolve_worker_recovery":
+        result = store.resolve_recovery(args["leader_id"], args["worker_task_id"], args["summary"],
+                                        args.get("replacement_task_id"))
+        if not result.get("deduplicated"):
+            await _notify_agent(args["leader_id"], {"type": "recovery_result", "task_id": args["leader_id"]})
+        return result
 
     if name == "check_controls":
         return {"control_events": _controls(args["task_id"], args.get("step_complete") is True, heartbeat=True)}
@@ -483,11 +525,15 @@ async def _run_dot_tool(name: str, args: dict[str, Any], caller=None) -> dict[st
         pending = _controls(args["task_id"], True)
         if pending:
             return {"ok": False, "status": "apply_controls_before_reply", "control_events": pending}
+        outstanding = [w for w in store.pending_recoveries(args["task_id"]) if w["status"] == "timed_out"]
+        if outstanding:
+            return {"ok": False, "status": "recovery_required", "worker_recoveries": outstanding,
+                    "recovery_policy": RECOVERY_POLICY}
         active = store.active_workers(args["task_id"])
         if active:
             return {"ok": False, "status": "workers_still_active", "task_ids": active}
         task = store.get_task(args["task_id"])
-        if not task or task["status"] in ("cancelled", "timed_out"):
+        if not task or task["status"] in ("waiting_followup", "cancelled", "timed_out"):
             return {"ok": False, "status": task["status"] if task else "task_not_found"}
 
     if name in ("report_progress", "reply_to_app"):

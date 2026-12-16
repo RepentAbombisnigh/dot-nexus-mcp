@@ -113,7 +113,7 @@ class NexusStorage:
                 if col not in task_cols:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} TEXT")
 
-            for field, kind in (("caller_ref", "TEXT"), ("last_activity_at", "REAL"), ("watch_from", "REAL")):
+            for field, kind in (("caller_ref", "TEXT"), ("last_activity_at", "REAL"), ("watch_from", "REAL"), ("recovery_state", "TEXT")):
                 if field not in task_cols:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {field} {kind}")
             if "watch_from" not in task_cols:
@@ -128,6 +128,7 @@ class NexusStorage:
             if "is_leader" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN is_leader INTEGER NOT NULL DEFAULT 0")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_worker ON tasks(parent_task_id,worker_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_replacement ON tasks(superseded_by) WHERE superseded_by IS NOT NULL")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_worker_watch ON tasks(watch_from) "
                          "WHERE status='running' AND parent_task_id IS NOT NULL")
 
@@ -350,7 +351,12 @@ class NexusStorage:
             FROM task_events e
             JOIN tasks t ON e.task_id = t.task_id
             WHERE {scope} AND e.delivered_to_dot = 0
-              AND e.event_type IN ('supplement', 'followup_answer', 'cancel_request')
+              AND e.event_type IN ('supplement', 'followup_answer', 'cancel_request', 'worker_recovery')
+              AND (e.event_type!='worker_recovery' OR (t.status='running' AND EXISTS (
+                    SELECT 1 FROM tasks w WHERE w.parent_task_id=t.task_id
+                    AND w.task_id=json_extract(e.payload_json,'$.worker_task_id')
+                    AND w.status=json_extract(e.payload_json,'$.status')
+                    AND w.recovery_state IN ('inspect','takeover'))))
               AND (? OR COALESCE(json_extract(e.payload_json,'$.mode'),'immediate') != 'queued')
             ORDER BY CASE WHEN e.event_type='cancel_request' THEN 0
                           WHEN json_extract(e.payload_json,'$.mode')='queued' THEN 2 ELSE 1 END,
@@ -374,9 +380,15 @@ class NexusStorage:
 
     @staticmethod
     def _record_activity(conn, task_id, now):
+        # Record recovery only once, before the status transition removes the alert.
+        conn.execute("""
+            INSERT INTO task_events(task_id,event_type,payload_json,created_at,delivered_to_dot)
+            SELECT parent_task_id,'worker_resumed',json_object('name',lane_id,'worker_task_id',task_id),?,1
+            FROM tasks WHERE task_id=? AND status='stalled' AND recovery_state='inspect'
+        """, (now, task_id))
         # Polling, duplicate updates and human input must not conceal a silent worker.
         conn.execute("""
-            UPDATE tasks SET last_activity_at=?, watch_from=?, updated_at=?,
+            UPDATE tasks SET last_activity_at=?, watch_from=?, updated_at=?, recovery_state=NULL,
               status=CASE WHEN status='stalled' THEN 'running' ELSE status END
             WHERE task_id=? AND parent_task_id IS NOT NULL
         """, (now, now, now, task_id))
@@ -392,12 +404,87 @@ class NexusStorage:
                 WHERE parent_task_id=? AND status='stalled'
             """, (leader_id,))]
 
+    @staticmethod
+    def _request_recovery(conn, worker_id, status, now):
+        worker = conn.execute("""
+            SELECT w.parent_task_id,w.lane_id,w.last_activity_at
+            FROM tasks w JOIN tasks l ON l.task_id=w.parent_task_id
+            WHERE w.task_id=? AND l.status IN ('running','waiting_followup')
+        """, (worker_id,)).fetchone()
+        if not worker:
+            return
+        leader = worker["parent_task_id"]
+        state = "inspect" if status == "stalled" else "takeover"
+        # Supersede stale notices from an earlier pause before enqueuing the new one.
+        conn.execute("""
+            UPDATE task_events SET delivered_to_dot=1 WHERE task_id=? AND event_type='worker_recovery'
+            AND delivered_to_dot=0 AND json_extract(payload_json,'$.worker_task_id')=?
+        """, (leader, worker_id))
+        conn.execute("UPDATE tasks SET recovery_state=? WHERE task_id=?", (state, worker_id))
+        conn.execute("UPDATE tasks SET updated_at=? WHERE task_id=?", (now, leader))
+        conn.execute("""
+            INSERT INTO task_events(task_id,event_type,payload_json,created_at,delivered_to_dot)
+            VALUES (?, 'worker_recovery', ?, ?, 0)
+        """, (leader, json.dumps({"worker_task_id": worker_id, "name": worker["lane_id"],
+                                  "status": status, "last_activity_at": worker["last_activity_at"]}), now))
+
+    def pending_recoveries(self, leader_id):
+        with closing(self._conn()) as conn:
+            return [dict(r) for r in conn.execute("""
+                SELECT w.task_id,w.worker_id,w.lane_id,w.status,w.recovery_state,w.last_activity_at,
+                    substr(w.prompt,1,500) AS assignment,
+                    (SELECT substr(json_extract(payload_json,'$.message'),1,500) FROM task_events e WHERE e.task_id=w.task_id
+                     AND e.event_type='progress' ORDER BY e.id DESC LIMIT 1) AS last_report,
+                    NOT EXISTS(SELECT 1 FROM tasks prev WHERE prev.superseded_by=w.task_id) AS can_reassign
+                FROM tasks w JOIN tasks l ON l.task_id=w.parent_task_id
+                WHERE l.task_id=? AND l.status='running' AND w.status IN ('stalled','timed_out')
+                    AND w.recovery_state IN ('inspect','takeover')
+            """, (leader_id,))]
+
+    def resolve_recovery(self, leader_id, worker_task_id, summary, replacement_task_id=None):
+        """Acknowledge real work only. Never enqueue or replay a timed-out request."""
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("Describe the verified outcome or remaining work")
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute("""
+                SELECT w.lane_id,w.status,w.updated_at,w.recovery_state,w.superseded_by,l.status AS leader_status
+                FROM tasks w JOIN tasks l ON l.task_id=w.parent_task_id
+                WHERE w.task_id=? AND l.task_id=?
+            """, (worker_task_id, leader_id)).fetchone()
+            if not old or old["status"] != "timed_out":
+                raise ValueError("Expected this leader's timed-out worker")
+            if old["recovery_state"] in ("resolved","reassigned"):
+                return {"ok": True, "deduplicated": True, "replacement_task_id": old["superseded_by"]}
+            if old["leader_status"] != "running" or old["recovery_state"] != "takeover":
+                raise ValueError("Recovery no longer active")
+            if replacement_task_id is not None:
+                replacement = conn.execute("""
+                    SELECT task_id FROM tasks WHERE task_id=? AND parent_task_id=?
+                    AND status IN ('running','waiting_followup') AND created_at >= ?
+                    AND NOT EXISTS (SELECT 1 FROM tasks WHERE superseded_by IN (?,?))
+                """, (replacement_task_id, leader_id, old["updated_at"], worker_task_id, replacement_task_id)).fetchone()
+                if not replacement:
+                    raise ValueError("Use one active replacement on this team, or finish directly")
+            now = time.time()
+            action = "reassigned" if replacement_task_id else "resolved"
+            conn.execute("UPDATE tasks SET recovery_state=?,superseded_by=? WHERE task_id=?",
+                         (action, replacement_task_id, worker_task_id))
+            conn.execute("UPDATE tasks SET updated_at=? WHERE task_id=?", (now, leader_id))
+            conn.execute("""
+                INSERT INTO task_events(task_id,event_type,payload_json,created_at,delivered_to_dot)
+                VALUES (?, 'recovery_result', ?, ?, 1)
+            """, (leader_id, json.dumps({"worker_task_id": worker_task_id, "name": old["lane_id"],
+                                         "action": action, "message": summary,
+                                         "replacement_task_id": replacement_task_id}, ensure_ascii=False), now))
+            return {"ok": True, "action": action, "replacement_task_id": replacement_task_id}
+
     def mark_stalled(self, seconds: int) -> list[dict]:
         now = time.time()
         with closing(self._conn()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute("""
-                SELECT task_id,parent_task_id,worker_id,last_activity_at FROM tasks
+                SELECT task_id,parent_task_id,worker_id,last_activity_at,channel FROM tasks
                 WHERE parent_task_id IS NOT NULL AND status='running' AND watch_from<=?
             """, (now-seconds,)).fetchall()
             for row in rows:
@@ -406,6 +493,7 @@ class NexusStorage:
                     INSERT INTO task_events(task_id,event_type,payload_json,delivered_to_dot,created_at)
                     VALUES (?,'stalled',?,1,?)
                 """, (row["task_id"], json.dumps({"seconds":seconds}), now))
+                self._request_recovery(conn, row["task_id"], "stalled", now)
             return [dict(row) for row in rows]
 
     def add_event(
@@ -498,7 +586,7 @@ class NexusStorage:
             """ if dashboard else ""
             rows = conn.execute(
                 f"""
-                SELECT task_id, is_leader, parent_task_id, worker_id, last_activity_at, caller_ref, batch_id, lane_id, channel, substr(prompt, 1, 200) AS prompt,
+                SELECT task_id, is_leader, parent_task_id, worker_id, recovery_state, last_activity_at, caller_ref, batch_id, lane_id, channel, substr(prompt, 1, 200) AS prompt,
                        status, model, reasoning_effort, used_model, used_effort, created_at, updated_at
                 {extra} FROM tasks {tail}
                 """,
@@ -633,7 +721,7 @@ class NexusStorage:
                 for r in rows
             ]
 
-    def recover_stuck_tasks(self, timeout_seconds: int = 600) -> list[str]:
+    def recover_stuck_tasks(self, timeout_seconds: int = 600, alerts: list | None = None) -> list[str]:
         """Mark running tasks with no heartbeat/progress for timeout_seconds as timed_out."""
         cutoff = time.time() - timeout_seconds
         now = time.time()
@@ -641,7 +729,9 @@ class NexusStorage:
         with closing(self._conn()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
-                """SELECT task_id FROM tasks WHERE status IN ('running','stalled')
+                """SELECT task_id,parent_task_id,channel FROM tasks WHERE status IN ('running','stalled')
+                   AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id=tasks.task_id
+                                   AND child.status IN ('running','stalled','waiting_followup'))
                    AND CASE WHEN parent_task_id IS NULL THEN updated_at ELSE watch_from END <= ?""",
                 (cutoff,),
             ).fetchall()
@@ -658,6 +748,9 @@ class NexusStorage:
                     """,
                     (tid, json.dumps({"reason": f"No progress for {timeout_seconds}s"}), now),
                 )
+                self._request_recovery(conn, tid, "timed_out", now)
+                if alerts is not None and r["parent_task_id"]:
+                    alerts.append(dict(r))
                 recovered.append(tid)
         return recovered
 
