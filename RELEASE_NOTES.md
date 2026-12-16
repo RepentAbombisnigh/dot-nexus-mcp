@@ -1,3 +1,11 @@
+# v0.5.1 — Hint for missing worker IDs
+
+- **English** — A write credited to the leader without a `worker_id` or a recognizable caller now returns `worker_id_hint`, so a worker that forgot its ID can resend it correctly.
+- **한국어** — 워커가 `worker_id`를 빠뜨려 리더의 기록으로 남으면 응답에 `worker_id_hint`를 표시해 올바르게 다시 보내도록 안내합니다.
+- **中文** — 成员遗漏 `worker_id` 而被记在组长名下时，响应会返回 `worker_id_hint`，提示其正确重新发送。
+
+The first, misattributed entry stays in the leader's timeline. Whether live Dot workers follow the hint remains unverified.
+
 # v0.5.0 — Worker tracking, stall detection and leader recovery
 
 - Leaders receive recovery notices and must record how they handled timed-out work before submitting a final answer. Refresh MCP tools to discover `resolve_worker_recovery`.

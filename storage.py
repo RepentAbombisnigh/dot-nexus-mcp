@@ -182,6 +182,18 @@ class NexusStorage:
             raise ValueError("worker_closed: use a new worker_id for a new run")
         return worker["task_id"]
 
+    def unverified_leader_write(self, task_id: str, caller: tuple[str, str] | None) -> bool:
+        """True when a write landed on an open leader without proof that the leader sent it."""
+        with closing(self._conn()) as conn:
+            task = conn.execute("""
+                SELECT caller_ref FROM tasks WHERE task_id=? AND is_leader=1 AND parent_task_id IS NULL
+                AND status IN ('running','waiting_followup')
+            """, (task_id,)).fetchone()
+        if not task:
+            return False
+        ref = caller_key(task_id, caller)
+        return ref is None or ref != task["caller_ref"]
+
     def register_worker(self, leader_id: str, worker_id: str, name: str, assignment: str,
                         caller_ref: str | None = None) -> dict:
         """Track an already spawned worker. Never enqueue it for a second execution."""

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dot-nexus-mcp"
-version = "0.5.0"
+version = "0.5.1"
 description = "Hybrid Dot MCP combining dots-bridge reliability and DotMCP multi-subagent orchestration over OpenAI Secure MCP Tunnel"
 readme = "README.md"
 requires-python = ">=3.11"

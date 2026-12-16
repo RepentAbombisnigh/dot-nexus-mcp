@@ -22,7 +22,7 @@ STUCK_TIMEOUT_SEC = int(os.getenv("DOT_NEXUS_STUCK_TIMEOUT_SEC", "600"))
 PRUNE_DAYS = int(os.getenv("DOT_NEXUS_PRUNE_DAYS", "30"))
 JANITOR_INTERVAL_SEC = int(os.getenv("DOT_NEXUS_JANITOR_INTERVAL_SEC", "60"))
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 DASHBOARD_HTML = Path(__file__).resolve().parent / "nexus_web" / "dashboard.html"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -168,6 +168,13 @@ def caller_identity(meta, headers):
     return ("thread", thread.strip()) if isinstance(thread, str) and thread.strip() else None
 
 
+WORKER_ID_HINT = (
+    "This write was credited to the leader because it had no worker_id and the caller could not be identified. "
+    "If you are the leader, ignore this. If you are a worker, send it again now with the same task_id plus the "
+    "worker_id your leader gave you, then use the returned task_id for every later write. "
+    "Never guess or reuse another worker's ID."
+)
+
 RECOVERY_POLICY = (
     "Leader: immediately inspect get_task(worker_task_id), its reports, instructions and files. "
     "Report a brief status and next step to the user via report_progress on your leader ID. "
@@ -255,7 +262,7 @@ DOT_MCP_TOOLS = [
     {
         "name": "report_progress",
         "description": "Report progress. Use task_id=leader ID plus worker_id on a worker's first write, "
-                       "then reuse its returned task_id. Inspect stalled_workers and control_events.",
+                       "then reuse its returned task_id. Inspect worker_id_hint, stalled_workers and control_events.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -435,6 +442,9 @@ async def _handle_dot_tool_call(name: str, args: dict[str, Any], caller=None) ->
     result = await _run_dot_tool(name, args, caller)
     if name in WORKER_WRITES:
         result["task_id"] = args["task_id"]
+        # A roster or worker_id already settles who wrote. Otherwise say so instead of misattributing silently.
+        if not roster and "worker_id" not in args and store.unverified_leader_write(args["task_id"], caller):
+            result["worker_id_hint"] = WORKER_ID_HINT
     if assigned:
         result["assigned_workers"] = assigned
     if name in ("check_controls", "report_progress", "get_task"):

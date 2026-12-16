@@ -125,6 +125,33 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(task["parent_task_id"], self.leader)
         self.assertEqual(task["watch_from"], task["updated_at"])
 
+    def test_missing_worker_id_gets_a_hint(self):
+        # Neither an ID nor caller metadata: credited to the leader, but no longer silently.
+        lost = self.report()
+        self.assertEqual(lost["task_id"], self.leader)
+        self.assertIn("worker_id", lost["worker_id_hint"])
+        # Following the hint with the same idempotency key registers the worker.
+        fixed = self.report(worker_id="w1")
+        self.assertNotEqual(fixed["task_id"], self.leader)
+        self.assertFalse(fixed["deduplicated"])
+        self.assertNotIn("worker_id_hint", fixed)
+        again = self.tool("report_progress", task_id=fixed["task_id"], message="more", idempotency_key="2")
+        self.assertNotIn("worker_id_hint", again)
+        # A final answer sent to the leader by mistake is held and explained.
+        held = self.tool("reply_to_app", task_id=self.leader, final_answer="mine")
+        self.assertEqual(held["status"], "workers_still_active")
+        self.assertIn("worker_id_hint", held)
+
+    def test_no_hint_when_the_writer_is_known(self):
+        self.assertNotIn("worker_id_hint", self.report({"threadId":"leader-ID"}))
+        self.assertNotIn("worker_id_hint", self.report({"threadId":"worker-ID"}))
+        roster = [{"worker_id":"r","name":"r","assignment":"r"}]
+        self.assertNotIn("worker_id_hint", self.report(key="roster", assigned_workers=roster))
+        self.assertIn("worker_id_hint", self.report({"openai/session":"shared"}, "session"))
+        self.db.create_tasks([{"prompt":"solo"}])
+        solo = self.tool("poll_tasks", wait_seconds=0)["new_tasks"][0]["task_id"]
+        self.assertNotIn("worker_id_hint", self.tool("report_progress", task_id=solo, message="x", idempotency_key="x"))
+
     def test_caller_sources(self):
         self.assertEqual(server.caller_identity({}, {"x-codex-turn-metadata":'{"thread_id":"t"}'}), ("thread","t"))
         self.assertEqual(server.caller_identity({"openai/agentId":"a"}, {}), ("openai/agentId","a"))
