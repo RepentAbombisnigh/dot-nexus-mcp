@@ -104,6 +104,8 @@ class NexusStorage:
                 if col not in task_cols:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} TEXT")
 
+            if "chat_sync" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN chat_sync TEXT NOT NULL DEFAULT 'silent'")
             if "is_leader" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN is_leader INTEGER NOT NULL DEFAULT 0")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_worker ON tasks(parent_task_id,worker_id)")
@@ -115,7 +117,7 @@ class NexusStorage:
         with closing(self._conn()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT task_id,status FROM tasks WHERE parent_task_id=? AND worker_id=?",
+                "SELECT task_id,status,chat_sync FROM tasks WHERE parent_task_id=? AND worker_id=?",
                 (leader_id, worker_id),
             ).fetchone()
             if existing:
@@ -128,11 +130,11 @@ class NexusStorage:
             conn.execute("UPDATE tasks SET is_leader=1,updated_at=? WHERE task_id=?", (now, leader_id))
             conn.execute("""
                 INSERT INTO tasks(task_id, parent_task_id, worker_id, lane_id, prompt, batch_id,
-                                  channel, environment, model, reasoning_effort, status, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,'running',?,?)
+                                  channel, environment, model, reasoning_effort, status, created_at, updated_at, chat_sync)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'running',?,?,?)
             """, (tid, leader_id, worker_id, name, assignment, leader["batch_id"], leader["channel"],
-                  leader["environment"], leader["model"], leader["reasoning_effort"], now, now))
-            return {"task_id": tid, "status": "running"}
+                  leader["environment"], leader["model"], leader["reasoning_effort"], now, now, leader["chat_sync"]))
+            return {"task_id": tid, "status": "running", "chat_sync": leader["chat_sync"]}
 
     def _write_artifact_file(self, task_id: str, direction: str, filename: str, content_b64: str) -> tuple[str, int, str]:
         raw_bytes = base64.b64decode(content_b64)
@@ -158,8 +160,8 @@ class NexusStorage:
                 conn.execute(
                     """
                     INSERT INTO tasks
-                    (task_id, batch_id, lane_id, channel, prompt, model, reasoning_effort, environment, status, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+                    (task_id, batch_id, lane_id, channel, prompt, model, reasoning_effort, environment, status, created_at, updated_at, chat_sync)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
                     """,
                     (
                         task_id,
@@ -172,6 +174,7 @@ class NexusStorage:
                         spec.get("environment", "auto"),
                         now,
                         now,
+                        spec.get("chat_sync", "silent"),
                     ),
                 )
                 if spec.get("is_leader"):
@@ -227,6 +230,26 @@ class NexusStorage:
             controls = self._take_controls(conn, "t.channel = ?", (channel,))
         return {"new_tasks": new_tasks, "control_events": controls}
 
+    def set_chat_sync(self, task_id: str, mode: str) -> bool:
+        """Keep completed records unchanged. Registration reads the root in the same write lock."""
+        with closing(self._conn()) as conn, conn:
+            updated = conn.execute("""
+                UPDATE tasks SET chat_sync=? WHERE task_id=? AND parent_task_id IS NULL
+                AND status IN ('queued','running','waiting_followup')
+            """, (mode, task_id))
+            if not updated.rowcount:
+                return False
+            conn.execute("""
+                UPDATE tasks SET chat_sync=? WHERE parent_task_id=?
+                AND status IN ('running','waiting_followup')
+            """, (mode, task_id))
+            return True
+
+    def chat_mode(self, task_id: str) -> str:
+        with closing(self._conn()) as conn:
+            row = conn.execute("SELECT chat_sync FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            return row[0] if row else "silent"
+
     def active_workers(self, task_id: str) -> list[str]:
         with closing(self._conn()) as conn:
             return [r[0] for r in conn.execute(
@@ -246,7 +269,7 @@ class NexusStorage:
     def _take_controls(conn, scope, params, include_queue=False):
         ev_rows = conn.execute(
             f"""
-            SELECT e.id, e.task_id, e.event_type, e.payload_json, e.created_at
+            SELECT e.id, e.task_id, e.event_type, e.payload_json, e.created_at, t.chat_sync
             FROM task_events e
             JOIN tasks t ON e.task_id = t.task_id
             WHERE {scope} AND e.delivered_to_dot = 0
@@ -263,6 +286,7 @@ class NexusStorage:
             conn.execute("UPDATE task_events SET delivered_to_dot = 1 WHERE id = ?", (er["id"],))
             control_events.append({
                 "event_id": er["id"],
+                "chat_sync": er["chat_sync"],
                 "task_id": er["task_id"],
                 "event_type": er["event_type"],
                 "payload": json.loads(er["payload_json"]),

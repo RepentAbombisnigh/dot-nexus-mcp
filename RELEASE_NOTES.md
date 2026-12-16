@@ -1,3 +1,9 @@
+# v0.4.1 — Dot chat preferences and environment guide
+
+- **English** — Choose Silent (default), Summary or Full per task. Change a leader’s setting to update active and future workers. See the [environment guide](README.md#choose-an-environment). Dot controls visible chat delivery.
+- **한국어** — Silent(기본), Summary, Full 중 작업별로 선택하세요. 리더 설정은 활성 워커와 새 워커에 적용됩니다. [작업 환경 선택](README.ko.md#작업-환경-선택)에서 로컬과 클라우드 설정을 확인하세요. 채팅 표시는 Dot에 달려 있습니다.
+- **中文** — 每项任务可选 Silent（默认）、Summary 或 Full。组长设置适用于活跃及后续成员。参阅[运行环境指南](README.zh.md#选择运行环境)。聊天消息的显示取决于 Dot。
+
 # v0.4.0 — Leader groups, worker history and steering controls
 
 Create a leader, follow each worker’s role and latest progress, and send instructions without losing track of completed runs.

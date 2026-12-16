@@ -25,6 +25,40 @@ Write tasks in a local web dashboard, or let a coding agent such as Claude Code,
 
 The dashboard opens in English and can be switched to Korean or Chinese.
 
+## Choose an environment
+
+Use **New task → Environment** for each task. For example, choose **My connected computer** and **Summary** to review a quote on an authorized PC and request a concise chat update.
+
+| Dashboard | `environment` | Example |
+| --- | --- | --- |
+| Let Dot choose | `auto` | Let Dot decide which tools to use |
+| My connected computer | `local` | Use apps or files on an already connected and authorized PC |
+| Cloud computer | `cloud_computer` | Process attachments in a remote workspace |
+| Cloud browser | `cloud_browser` | Research websites in a remote browser |
+| Reasoning only | `pure_reasoning` | Analyze supplied text without additional tools |
+
+Open the dashboard on the server computer regardless of this choice. Selecting `local` grants no device access. Availability depends on the account and connections. Task details show the requested environment. Check Dot’s first progress report for the actual environment when known.
+
+## Dot chat sync
+
+Choose **New task → Dot chat sync** or change it at the top of an open task.
+
+| Mode | Requested messages in the current Dot conversation |
+| --- | --- |
+| Silent (default) | Dashboard reporting only |
+| Summary | Start, milestones, questions and a concise result |
+| Full | Assignment, worker roles and updates, additional instructions, questions, cancellations and final answers |
+
+A leader’s preference applies to active and future workers. Changes reach Dot on the next task-specific MCP response. Earlier events are not replayed. Full may leave task details in chat. Choose Silent for sensitive work. Dot still receives the task over MCP in Silent mode.
+
+Dot authors the visible messages. Nexus cannot guarantee that the host displays or retains them. Check the dashboard for the task record. Restart the updated server and resend the starter in step 4.
+
+Example `dispatch_tasks` arguments
+
+```json
+{"tasks":[{"prompt":"Compare the attached quotes","is_leader":true,"environment":"local","chat_sync":"summary"}]}
+```
+
 ## Leaders and workers
 
 Choose **New task → Mode → Create leader** or pass `is_leader: true` to `dispatch_tasks`. Give the leader a goal, such as comparing prices and lead times to shortlist two suppliers. The sidebar creates a group immediately.
@@ -128,6 +162,7 @@ Paste this into your Dot chat. The dashboard also has a copy button for it.
 
 > Call get_current_user on dot-nexus-mcp. First show dashboard_url as an “Open task dashboard” link for the computer running the server. Then keep calling poll_tasks(channel="default", wait_seconds=25).
 >
+> - Follow the latest chat_instruction for each task. Keep reporting to Nexus and post allowed updates as visible messages here. Omit secrets and raw attachments.
 > - Follow orchestration and steering. Call register_worker for each worker and use its returned task_id for progress and completion. Call check_controls(step_complete=true) after each step and acknowledge all control_events via report_progress.
 > - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 > - In report_progress and reply_to_app, give the model and effort actually used as used_model and used_effort. If you do not know, leave them out instead of guessing.

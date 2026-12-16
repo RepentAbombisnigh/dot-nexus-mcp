@@ -37,16 +37,26 @@ class TeamTests(unittest.TestCase):
         self.assertIn("orchestration", leader)
         self.assertEqual(leader["reasoning_effort"], "persistent")
         root = leader["task_id"]
+        self.assertEqual(leader["chat_sync"], "silent")
+        self.assertIn("Do not mirror", leader["chat_instruction"])
+        path = f"/api/tasks/{root}/chat-sync"
+        self.assertEqual(c.post(path, json={"chat_sync": "invalid"}).status_code, 422)
+        c.post(path, json={"chat_sync": "summary"}).raise_for_status()
 
         def spawn(key):
             return tool("register_worker", leader_id=root, worker_id=key, name="analyst", assignment="check")["task_id"]
 
         w = spawn("one")
         self.assertEqual(w, spawn("one"))
+        self.assertEqual(tool("check_controls", task_id=w)["chat_sync"], "summary")
+        self.assertEqual(c.post(f"/api/tasks/{w}/chat-sync", json={"chat_sync":"full"}).status_code, 409)
+        c.post(path, json={"chat_sync": "full"}).raise_for_status()
+        self.assertEqual(tool("get_task", task_id=w)["chat_sync"], "full")
         self.assertFalse(tool("poll_tasks", wait_seconds=0)["new_tasks"])
         for mode in ("queued", "immediate", "queued"):
             c.post(f"/api/tasks/{w}/supplement", json={"text": mode, "mode": mode}).raise_for_status()
         events = tool("report_progress", task_id=root, message="checking", idempotency_key="k")["control_events"]
+        self.assertEqual(events[0]["chat_sync"], "full")
         self.assertEqual([e["payload"]["mode"] for e in events], ["immediate"])
         self.assertFalse(tool("check_controls", task_id=root)["control_events"])
         events = tool("check_controls", task_id=root, step_complete=True)["control_events"]
@@ -55,7 +65,10 @@ class TeamTests(unittest.TestCase):
         c.post(f"/api/tasks/{w}/supplement", json={"text": "wait"}).raise_for_status()
         self.assertFalse(tool("reply_to_app", task_id=w, final_answer="early")["ok"])
         self.assertTrue(tool("reply_to_app", task_id=w, final_answer="done")["ok"])
+        c.post(path, json={"chat_sync": "silent"}).raise_for_status()
         second = spawn("two")
+        self.assertEqual(db.chat_mode(second), "silent")
+        self.assertEqual(db.chat_mode(w), "full")
         early = tool("reply_to_app", task_id=root, final_answer="early")
         self.assertEqual(early["task_ids"], [second])
         db.create_tasks([{"prompt":"other"}]*101)
@@ -66,4 +79,5 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(rows[second]["status"], "running")
         self.assertTrue(tool("reply_to_app", task_id=second, final_answer="ok")["ok"])
         self.assertTrue(tool("reply_to_app", task_id=root, final_answer="ok")["ok"])
+        self.assertEqual(c.post(path, json={"chat_sync":"full"}).status_code, 409)
         self.assertEqual(db.prune_completed(0), 3)

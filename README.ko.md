@@ -25,6 +25,40 @@
 
 대시보드는 영어로 열리며, 오른쪽 위에서 한국어나 중국어로 바꿀 수 있습니다.
 
+## 작업 환경 선택
+
+**새 작업 보내기 → 작업 환경**에서 작업별로 선택합니다. 예를 들어 연결된 PC에서 견적 파일을 확인하고 채팅에는 결론만 남기려면 **연결된 내 컴퓨터**와 **Summary**를 선택하세요.
+
+| 화면 표시 | `environment` | 권장 용도 |
+| --- | --- | --- |
+| Dot이 선택 | `auto` | 필요한 도구와 환경을 Dot에게 맡기기 |
+| 연결된 내 컴퓨터 | `local` | 이미 연결하고 권한을 준 PC의 앱이나 파일로 작업하기 |
+| 클라우드 컴퓨터 | `cloud_computer` | 원격 작업 공간에서 첨부 자료 처리하기 |
+| 클라우드 브라우저 | `cloud_browser` | 원격 브라우저에서 웹 자료 조사하기 |
+| 추론만 | `pure_reasoning` | 별도 도구 없이 제공한 텍스트 분석하기 |
+
+대시보드는 어느 환경을 선택해도 서버를 실행한 PC에서 엽니다. 환경 선택은 Dot에 전달하는 요청입니다. `local`을 고르는 것만으로 PC 제어 권한이 생기지는 않습니다. 사용 가능한 환경은 계정과 연결 상태에 따라 달라집니다. 상세 화면의 환경은 요청값이며 실제 환경은 Dot의 첫 진행 보고에서 확인하세요.
+
+## Dot 채팅 동기화
+
+**새 작업 보내기 → Dot 채팅 동기화**에서 선택하세요. 작업 중에는 상세 화면 상단에서 바꿀 수 있습니다.
+
+| 모드 | 현재 Dot 대화에 요청하는 내용 |
+| --- | --- |
+| Silent (기본) | 대시보드에만 보고 |
+| Summary | 시작, 주요 진행, 질문, 최종 결과 요약 |
+| Full | 작업 지시, 워커 역할과 진행 보고, 추가 요청, 질문, 취소 및 최종 답변 |
+
+리더 설정은 활성 워커와 이후 등록되는 워커에 적용됩니다. 변경은 다음 작업별 MCP 응답부터 전달되며 이전 기록은 다시 올리지 않습니다. Full에서는 지시와 업무 내용이 대화에 남을 수 있습니다. 민감한 업무에는 Silent를 사용하세요. Silent에서도 Dot은 작업을 처리하기 위해 MCP 데이터를 받습니다.
+
+일반 채팅 메시지는 Dot이 작성합니다. Nexus는 메시지 표시나 저장을 보장할 수 없습니다. 기록은 대시보드에서 확인하세요. 업데이트 후 서버를 재시작하고 아래 4단계의 새 시작 문장을 보내세요.
+
+코딩 에이전트의 `dispatch_tasks` 요청 예시
+
+```json
+{"tasks":[{"prompt":"Compare the attached quotes","is_leader":true,"environment":"local","chat_sync":"summary"}]}
+```
+
 ## 리더와 워커
 
 **새 작업 보내기 → 작업 방식 → 리더 만들기**를 선택하고 목표를 적으세요. 예를 들어 “공급사 4곳의 가격과 납기를 각각 검토하고 후보 두 곳을 추천해 줘”라고 입력합니다. 보내면 왼쪽에 리더 그룹이 생깁니다. 코딩 에이전트에서는 `dispatch_tasks`에 `is_leader: true`를 지정하세요.
@@ -134,6 +168,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 
 > dot-nexus-mcp의 get_current_user를 호출해. 먼저 dashboard_url을 ‘작업 대시보드 열기’ 링크로 보여주고 서버를 실행한 컴퓨터에서 열라고 안내해. 그다음 channel="default"로 poll_tasks(wait_seconds=25)를 반복해.
 >
+> - 작업마다 최신 chat_instruction을 따라. 대시보드 보고는 계속하고, 허용된 내용만 이 대화에 일반 메시지로도 작성해. 비밀 키와 첨부 원문은 제외해.
 > - orchestration과 steering을 따라. 워커마다 register_worker로 등록하고 반환된 task_id로 진행과 종료를 보고해. 단계마다 check_controls(step_complete=true)를 호출하고 모든 control_events를 바로 확인해서 report_progress로 알려줘.
 > - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.
 > - report_progress와 reply_to_app에는 실제로 쓴 모델과 추론 정도를 used_model, used_effort로 적어줘. 모르면 추측하지 말고 비워둬.

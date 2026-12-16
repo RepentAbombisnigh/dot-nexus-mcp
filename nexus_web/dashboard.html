@@ -98,6 +98,11 @@ input[type=file]::file-selector-button { font: inherit; color: var(--ink); backg
 
 .detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 20px; }
 .detail-head .danger { margin-left: auto; }
+.chat-config { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin-bottom:16px; }
+.chat-config select { width:auto; max-width:100%; }
+.options > * { min-width:0; }
+.options > :last-child { grid-column: span 2; }
+@media(max-width: 1000px) { .options > :last-child { grid-column: 1 / -1; } }
 #timeline { display: grid; gap: 12px; }
 .msg { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; }
 .msg > .who { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; font-weight: 600; margin-bottom: 4px; }
@@ -173,6 +178,11 @@ input[type=file]::file-selector-button { font: inherit; color: var(--ink); backg
       <h2 id="d-title"></h2>
       <div class="detail-head"><span id="d-tag"></span><span class="hint" id="d-meta"></span>
         <button class="danger" id="cancel" type="button" data-t="cancel"></button></div>
+      <div class="chat-config">
+        <label for="sync-detail" data-t="syncLabel"></label>
+        <select id="sync-detail"></select>
+        <span class="hint" id="sync-info"></span>
+      </div>
       <div id="timeline"></div>
       <form class="reply" id="reply">
         <label id="steering"><select id="priority"><option value="immediate" data-t="immediate"></option><option value="queued" data-t="queuedMode"></option></select>
@@ -186,7 +196,8 @@ input[type=file]::file-selector-button { font: inherit; color: var(--ink); backg
 <div id="toast" role="alert" hidden></div>
 <script>
 const T = {
- ko: { mode:"작업 방식", single:"일반 작업", leaderMode:"리더 만들기", leader:"리더", worker:"워커", active:"활성 워커", history:"워커 기록", immediate:"즉시 개입", queuedMode:"대기열에 추가", pending:"전달 대기", delivered:"Dot에 전달", modeHint:"다음 확인 때 우선 전달하거나 현재 단계가 끝난 뒤 순서대로 전달합니다.",
+ ko: { syncLabel:"Dot 채팅 동기화", silent:"Silent · 대시보드만", summary:"Summary · 주요 진행과 결과", full:"Full · 지시와 워커별 진행까지", syncHint:"Dot에 표시를 요청합니다. 실제 채팅 반영은 Dot에 달려 있습니다.", syncParent:"리더에서 변경할 수 있습니다.", syncSaved:"채팅 설정 저장됨",
+  mode:"작업 방식", single:"일반 작업", leaderMode:"리더 만들기", leader:"리더", worker:"워커", active:"활성 워커", history:"워커 기록", immediate:"즉시 개입", queuedMode:"대기열에 추가", pending:"전달 대기", delivered:"Dot에 전달", modeHint:"다음 확인 때 우선 전달하거나 현재 단계가 끝난 뒤 순서대로 전달합니다.",
   newTask:"새 작업 보내기", fAll:"모든 작업", fOpen:"진행 중", fAsk:"내 답변이 필요한 작업", fClosed:"끝난 작업", back:"← 작업 목록",
   composeTitle:"Dot에게 무엇을 맡길까요?", composeLead:"작업을 나눠 적으면 Dot이 최대 6개까지 동시에 처리합니다.",
   setupTitle:"Dot이 아직 작업을 받고 있지 않습니다", setupLead:"아래 문장을 ChatGPT의 Dot 대화창에 붙여넣으세요. 먼저 보낸 작업은 Dot이 연결될 때까지 대기합니다.",
@@ -200,13 +211,15 @@ const T = {
   fileFrom:"Dot이 만든 파일", fileTo:"첨부한 파일", download:"내려받기", cancel:"작업 취소", cancelAsk:"이 작업을 취소할까요? Dot에게도 중단하라고 전달됩니다.",
   replyAsk:"Dot의 질문에 답하기", replyAdd:"Dot에게 추가로 요청하기", reply:"보내기", sent:"Dot에게 보냈습니다", fail:"처리하지 못했습니다: ", dark:"어두운 화면", light:"밝은 화면", langLabel:"언어", filterLabel:"작업 걸러 보기", listLabel:"작업 목록",
   starter:`dot-nexus-mcp의 get_current_user를 호출해. 먼저 dashboard_url을 ‘작업 대시보드 열기’ 링크로 보여주고 서버를 실행한 컴퓨터에서 열라고 안내해. 그다음 channel="default"로 poll_tasks(wait_seconds=25)를 반복해.
+- 작업마다 최신 chat_instruction을 따라. 대시보드 보고는 계속하고, 허용된 내용만 이 대화에 일반 메시지로도 작성해. 비밀 키와 첨부 원문은 제외해.
 - 리더는 orchestration에 따라 실제 워커를 만들 때마다 register_worker로 등록해. steering을 따르고 단계마다 check_controls(step_complete=true)를 호출해. 지시는 즉시 report_progress로 확인해 줘.
 - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.
 - report_progress와 reply_to_app에는 실제로 쓴 모델과 추론 정도를 used_model, used_effort로 적어줘. 모르면 추측하지 말고 비워둬.
 - attached_files가 있으면 download_attached_file로 읽고, 진행 상황은 report_progress로 보고해.
 - 확인할 것이 있으면 ask_followup으로 묻고, 답은 poll_tasks의 control_events로 받아.
 - 결과 파일은 upload_artifact, 최종 답변은 reply_to_app으로 보내줘.` },
- en: { mode:"Mode", single:"Single task", leaderMode:"Create leader", leader:"Leader", worker:"Worker", active:"Active workers", history:"Worker history", immediate:"Intervene now", queuedMode:"Add to queue", pending:"Pending", delivered:"Delivered to Dot", modeHint:"Prioritize at the next check or queue for the end of the step.",
+ en: { syncLabel:"Dot chat sync", silent:"Silent · Dashboard only", summary:"Summary · Milestones and results", full:"Full · Instructions and worker updates", syncHint:"Requests visible messages. Actual display depends on Dot.", syncParent:"Change this on the leader.", syncSaved:"Chat preference saved",
+  mode:"Mode", single:"Single task", leaderMode:"Create leader", leader:"Leader", worker:"Worker", active:"Active workers", history:"Worker history", immediate:"Intervene now", queuedMode:"Add to queue", pending:"Pending", delivered:"Delivered to Dot", modeHint:"Prioritize at the next check or queue for the end of the step.",
   newTask:"New task", fAll:"All tasks", fOpen:"In progress", fAsk:"Needs my answer", fClosed:"Finished", back:"← All tasks",
   composeTitle:"What should Dot work on?", composeLead:"Split the work into tasks and Dot runs up to 6 at the same time.",
   setupTitle:"Dot is not picking up tasks yet", setupLead:"Paste this into your Dot chat in ChatGPT. Tasks you send now wait until Dot connects.",
@@ -220,13 +233,15 @@ const T = {
   fileFrom:"File from Dot", fileTo:"Attached file", download:"Download", cancel:"Cancel task", cancelAsk:"Cancel this task? Dot will be told to stop.",
   replyAsk:"Answer Dot's question", replyAdd:"Add a request for Dot", reply:"Send", sent:"Sent to Dot", fail:"That did not work: ", dark:"Dark mode", light:"Light mode", langLabel:"Language", filterLabel:"Filter tasks", listLabel:"Tasks",
   starter:`Call get_current_user on dot-nexus-mcp. First show dashboard_url as an “Open task dashboard” link for the computer running the server. Then keep calling poll_tasks(channel="default", wait_seconds=25).
+- Follow the latest chat_instruction for each task. Keep reporting to Nexus and post allowed updates as visible messages here. Omit secrets and raw attachments.
 - Follow orchestration and steering. Register each spawned worker with register_worker. Call check_controls(step_complete=true) after each step and acknowledge instructions via report_progress.
 - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 - In report_progress and reply_to_app, give the model and effort actually used as used_model and used_effort. If you do not know, leave them out instead of guessing.
 - Read attached_files with download_attached_file and report progress with report_progress.
 - If something is unclear, use ask_followup; the answer arrives in control_events from poll_tasks.
 - Return files with upload_artifact and always finish with reply_to_app.` },
- zh: { mode:"任务模式", single:"普通任务", leaderMode:"创建组长", leader:"组长", worker:"成员", active:"活跃成员", history:"成员历史", immediate:"立即介入", queuedMode:"加入队列", pending:"等待传递", delivered:"已传给 Dot", modeHint:"下次检查时优先传递，或在当前步骤结束后按顺序传递。",
+ zh: { syncLabel:"Dot 聊天同步", silent:"Silent · 仅面板", summary:"Summary · 关键进度和结果", full:"Full · 包括指令和成员进展", syncHint:"向 Dot 请求显示消息，实际显示取决于 Dot。", syncParent:"请在组长任务中更改。", syncSaved:"已保存聊天设置",
+  mode:"任务模式", single:"普通任务", leaderMode:"创建组长", leader:"组长", worker:"成员", active:"活跃成员", history:"成员历史", immediate:"立即介入", queuedMode:"加入队列", pending:"等待传递", delivered:"已传给 Dot", modeHint:"下次检查时优先传递，或在当前步骤结束后按顺序传递。",
   newTask:"发送新任务", fAll:"全部任务", fOpen:"进行中", fAsk:"需要我回答", fClosed:"已结束", back:"← 任务列表",
   composeTitle:"想让 Dot 做什么？", composeLead:"把工作拆成多个任务，Dot 最多可同时处理 6 个。",
   setupTitle:"Dot 还没有开始接收任务", setupLead:"请把下面这段话粘贴到 ChatGPT 的 Dot 对话中。现在发送的任务会排队，直到 Dot 连接。",
@@ -240,6 +255,7 @@ const T = {
   fileFrom:"Dot 生成的文件", fileTo:"已附加的文件", download:"下载", cancel:"取消任务", cancelAsk:"要取消这个任务吗？Dot 也会收到停止通知。",
   replyAsk:"回答 Dot 的提问", replyAdd:"向 Dot 补充要求", reply:"发送", sent:"已发送给 Dot", fail:"操作失败：", dark:"深色模式", light:"浅色模式", langLabel:"语言", filterLabel:"筛选任务", listLabel:"任务列表",
   starter:`调用 dot-nexus-mcp 的 get_current_user，先将 dashboard_url 显示为“打开任务面板”链接，提示在运行服务器的电脑上打开。然后循环调用 poll_tasks(channel="default", wait_seconds=25)。
+- 遵循各任务最新的 chat_instruction。继续向面板汇报，并在当前对话中发出允许的可见消息。不要输出密钥或附件原文。
 - 遵循 orchestration 和 steering。用 register_worker 注册每位成员，每步结束调用 check_controls(step_complete=true)，用 report_progress 确认指令。
 - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
 - 在 report_progress 和 reply_to_app 中，用 used_model 和 used_effort 写明实际使用的模型和思考强度。不清楚时请留空，不要猜测。
@@ -301,6 +317,20 @@ function rich(text) {
 }
 
 /* ---------- composer ---------- */
+const CHAT_MODES = ["silent", "summary", "full"];
+for (const mode of CHAT_MODES) {
+  const o = el("option", "", t(mode)); o.value = mode; o.dataset.t = mode;
+  $("sync-detail").append(o);
+}
+$("sync-detail").onchange = async e => {
+  const id = current, control = e.target, mode = control.value;
+  control.disabled = true;
+  await attempt(async () => {
+    await api("/api/tasks/" + id + "/chat-sync", {chat_sync: mode});
+    if (id === current) toast(t("syncSaved"));
+  });
+  if (id === current) { detailKey = ""; await attempt(renderDetail); }
+};
 function addLane() {
   const box = el("div", "lane"), head = el("div", "lane-head"), remove = el("button", "", t("remove"));
   remove.type = "button"; remove.dataset.t = "remove"; remove.onclick = () => { box.remove(); numberLanes(); };
@@ -321,9 +351,11 @@ function addLane() {
   const files = el("input"); files.type = "file"; files.multiple = true;
   const options = el("div", "options");
   options.append(field("mode", select(["single", "leaderMode"], "single"), "mode"), field("name", el("input"), "lane"), field("effort", select(["auto", ...EFFORTS], "auto"), "effort"),
-    field("env", select(["auto", "local", "cloud_computer", "cloud_browser", "pure_reasoning"], "auto"), "env"), modelBox);
+    field("env", select(["auto", "local", "cloud_computer", "cloud_browser", "pure_reasoning"], "auto"), "env"), modelBox,
+    field("syncLabel", select(CHAT_MODES, "silent"), "chat_sync"));
   const fileField = field("files", files, "files"); fileField.className = "files";
-  box.append(head, field("prompt", prompt, "prompt"), options, fileField);
+  const hint = el("p", "hint", t("syncHint")); hint.dataset.t = "syncHint";
+  box.append(head, field("prompt", prompt, "prompt"), options, hint, fileField);
   $("lanes").append(box); numberLanes(); return prompt;
 }
 function numberLanes() {
@@ -338,7 +370,7 @@ $("form").onsubmit = async e => {
   await attempt(async () => {
     const specs = await Promise.all([...$("lanes").children].map(async b => {
       const v = n => b.querySelector(`[name=${n}]`);
-      return { is_leader: v("mode").value === "leaderMode", prompt: v("prompt").value, lane_id: v("lane").value.trim() || null, model: v("model").value === "other" ? v("customModel").value.trim() || "auto" : v("model").value,
+      return { chat_sync: v("chat_sync").value, is_leader: v("mode").value === "leaderMode", prompt: v("prompt").value, lane_id: v("lane").value.trim() || null, model: v("model").value === "other" ? v("customModel").value.trim() || "auto" : v("model").value,
         reasoning_effort: v("effort").value, environment: v("env").value,
         files: await Promise.all([...v("files").files].map(async f => ({ filename: f.name, content_b64: await toB64(f) }))) };
     }));
@@ -420,6 +452,9 @@ async function renderDetail() {
   const s = settingText(d);
   $("d-meta").textContent = [s.used && `${t("used")}: ${s.used}`, `${t("requested")}: ${s.asked}`, `${t("env")}: ${t(d.environment) || d.environment}`].filter(Boolean).join(" | ");
   $("cancel").hidden = $("reply").hidden = !OPEN.includes(d.status);
+  $("sync-detail").value = d.chat_sync || "silent";
+  $("sync-detail").disabled = !!d.parent_task_id || !OPEN.includes(d.status);
+  $("sync-info").textContent = t(d.parent_task_id && OPEN.includes(d.status) ? "syncParent" : "syncHint");
   $("steering").hidden = d.status === "waiting_followup";
   $("reply-label").textContent = t(d.status === "waiting_followup" ? "replyAsk" : "replyAdd"); $("reply").dataset.mode = d.status === "waiting_followup" ? "answer" : "supplement";
   const rows = [[d.created_at, message("me", t("me"), d.created_at, d.prompt)]];
@@ -448,7 +483,7 @@ async function download(id, name) {
   const link = el("a"); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function open(id) {
-  if (id !== current) { $("priority").value = "immediate"; $("reply-text").value = ""; detailKey = ""; $("timeline").replaceChildren(); }
+  if (id !== current) { $("sync-detail").disabled = true; $("priority").value = "immediate"; $("reply-text").value = ""; detailKey = ""; $("timeline").replaceChildren(); }
   current = id; $("compose").hidden = !!id; $("detail").hidden = !id; document.body.classList.add("in-main");
   document.querySelector("main").scrollTop = 0; renderList(); if (id) attempt(renderDetail);
 }

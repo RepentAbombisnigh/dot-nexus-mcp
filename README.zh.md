@@ -25,6 +25,40 @@
 
 面板默认使用英文，可在右上角切换为韩文或中文。
 
+## 选择运行环境
+
+在**发送新任务 → 运行环境**中分别选择。例如，选择**已连接的我的电脑**和 **Summary**，即可请求在授权电脑上查看报价并在聊天中汇报摘要。
+
+| 面板选项 | `environment` | 示例 |
+| --- | --- | --- |
+| 由 Dot 选择 | `auto` | 让 Dot 选择环境和工具 |
+| 已连接的我的电脑 | `local` | 使用已连接且已授权的电脑上的应用和文件 |
+| 云电脑 | `cloud_computer` | 在远程工作空间处理附件 |
+| 云端浏览器 | `cloud_browser` | 使用远程浏览器查找资料 |
+| 仅推理 | `pure_reasoning` | 无需额外工具，分析提供的文本 |
+
+无论选择哪种环境，均在运行服务器的电脑上打开面板。选择 `local` 本身不会授予设备访问权限。可用环境取决于账号和连接状态。详情显示请求的环境，实际环境请查看 Dot 的首次进度报告。
+
+## Dot 聊天同步
+
+在**发送新任务 → Dot 聊天同步**中选择，也可在进行中的任务详情顶部更改。
+
+| 模式 | 请求在当前 Dot 对话显示的内容 |
+| --- | --- |
+| Silent（默认） | 仅在面板汇报 |
+| Summary | 开始、关键进度、问题和结果摘要 |
+| Full | 任务指令、成员职责和进度、追加指令、提问、取消和最终答复 |
+
+组长设置适用于活跃成员及以后注册的成员。更改在下次任务相关的 MCP 响应中传递，不补发旧记录。Full 可能将工作内容保留在对话中，敏感任务建议选择 Silent。Silent 下 Dot 仍会通过 MCP 收到任务数据。
+
+可见消息由 Dot 编写，Nexus 无法保证显示或保存。请在面板查看任务记录。更新后重启服务，并重新发送第 4 步的启动说明。
+
+`dispatch_tasks` 请求示例
+
+```json
+{"tasks":[{"prompt":"Compare the attached quotes","is_leader":true,"environment":"local","chat_sync":"summary"}]}
+```
+
 ## 组长和成员
 
 选择 **发送新任务 → 任务模式 → 创建组长**，或在 `dispatch_tasks` 中设置 `is_leader: true`。输入目标后发送，左侧自动创建分组。
@@ -128,6 +162,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 
 > 调用 dot-nexus-mcp 的 get_current_user，先将 dashboard_url 显示为“打开任务面板”链接，提示在运行服务器的电脑上打开。然后循环调用 poll_tasks(channel="default", wait_seconds=25)。
 >
+> - 遵循各任务最新的 chat_instruction。继续向面板汇报，并在当前对话中发出允许的可见消息。不要输出密钥或附件原文。
 > - 遵循 orchestration 和 steering。调用 register_worker 注册每位成员，用返回的 task_id 汇报进度和结果。每步结束调用 check_controls(step_complete=true)，通过 report_progress 确认收到的 control_events。
 > - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
 > - 在 report_progress 和 reply_to_app 中，用 used_model 和 used_effort 写明实际使用的模型和思考强度。不清楚时请留空，不要猜测。

@@ -5,7 +5,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -21,7 +21,7 @@ STUCK_TIMEOUT_SEC = int(os.getenv("DOT_NEXUS_STUCK_TIMEOUT_SEC", "600"))
 PRUNE_DAYS = int(os.getenv("DOT_NEXUS_PRUNE_DAYS", "30"))
 JANITOR_INTERVAL_SEC = int(os.getenv("DOT_NEXUS_JANITOR_INTERVAL_SEC", "60"))
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 DASHBOARD_HTML = Path(__file__).resolve().parent / "nexus_web" / "dashboard.html"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -157,7 +157,7 @@ DOT_MCP_TOOLS = [
         "name": "poll_tasks",
         "description": (
             "Long-poll for new subagent tasks, follow-up answers, supplement instructions, or cancel requests "
-            "over OpenAI Secure MCP Tunnel without webhooks. Returns immediately when work arrives."
+            "over OpenAI Secure MCP Tunnel. Follow each task’s latest chat_instruction in addition to Nexus reporting."
         ),
         "inputSchema": {
             "type": "object",
@@ -273,11 +273,37 @@ DOT_MCP_TOOLS = [
 ]
 
 
+CHAT_GUIDANCE = {
+    "silent": "Use Nexus tools only. Do not mirror this task in the Dot chat.",
+    "summary": (
+        "Also post a short visible message in the current Dot chat at task start, important milestones, "
+        "questions and completion. Summarize worker updates together. Skip routine progress."
+    ),
+    "full": (
+        "Also post visible messages in the current Dot chat for the assignment, worker roles, each new "
+        "progress update, question, user instruction, cancellation and final answer. Label the task or worker."
+    ),
+}
+
+
+def _chat_policy(mode: str) -> dict[str, str]:
+    instruction = CHAT_GUIDANCE.get(mode, CHAT_GUIDANCE["silent"])
+    if mode in ("summary", "full"):
+        instruction += " Keep using Nexus tools. Omit secrets, private reasoning and raw attachments. Never replay past events."
+    return {"chat_sync": mode, "chat_instruction": instruction}
+
+
 def _claim_for_dot(channel: str, limit: int) -> dict[str, Any]:
     payload = store.claim_pending_for_dot(channel=channel, limit=limit)
     if payload["control_events"]:
         _broadcast({"type": "controls_delivered"})
     for task in payload["new_tasks"]:
+        task.update(_chat_policy(task["chat_sync"]))
+        task["environment_instruction"] = (
+            "Report the actual environment in your first progress update when known. "
+            "If the requested environment is unavailable, tell the user before switching. "
+            "The environment choice does not grant access to any device."
+        )
         task["steering"] = (
             "Call check_controls(task_id) about every 15s when possible and with step_complete=true after each step. "
             "Inspect control_events in every response, acknowledge instructions immediately via "
@@ -304,6 +330,20 @@ def _controls(task_id: str, include_queue: bool = False, *, heartbeat: bool = Fa
 
 
 async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    result = await _run_dot_tool(name, args)
+    for event in result.get("control_events", []):
+        event.update(_chat_policy(event["chat_sync"]))
+    if name in {"register_worker", "check_controls", "report_progress", "ask_followup",
+                "reply_to_app", "cancel_request", "get_task"} and "error" not in result:
+        tid = result["task_id"] if name == "register_worker" else args["task_id"]
+        mode = result["chat_sync"] if "chat_sync" in result else store.chat_mode(tid)
+        result.update(_chat_policy(mode))
+        if result.get("deduplicated") or result.get("ok") is False:
+            result["chat_instruction"] = "Do not announce this duplicate or unaccepted update."
+    return result
+
+
+async def _run_dot_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "get_current_user":
         print(f"Dot MCP connected | Dashboard: {dashboard_url()}", flush=True)
         return {
@@ -510,7 +550,15 @@ class FileAttachment(BaseModel):
     description: str = ""
 
 
+ChatMode = Literal["silent", "summary", "full"]
+
+
+class ChatSyncInput(BaseModel):
+    chat_sync: ChatMode
+
+
 class TaskSpec(BaseModel):
+    chat_sync: ChatMode = "silent"
     is_leader: bool = False
     prompt: str
     lane_id: str | None = None
@@ -669,6 +717,14 @@ async def api_get_task(task_id: str, wait_seconds: int = 0) -> dict[str, Any]:
         res = await _wait_for_any_tasks([task_id], wait_seconds, only_actionable=True)
         return res["tasks"][task_id]
     return task
+
+
+@app.post("/api/tasks/{task_id}/chat-sync")
+async def api_chat_sync(task_id: str, body: ChatSyncInput) -> dict[str, Any]:
+    if not store.set_chat_sync(task_id, body.chat_sync):
+        raise HTTPException(status_code=409, detail="Expected an open task or leader")
+    _broadcast({"type": "chat_sync", "task_id": task_id})
+    return {"chat_sync": body.chat_sync}
 
 
 @app.post("/api/tasks/{task_id}/answer")

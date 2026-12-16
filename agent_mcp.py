@@ -31,6 +31,7 @@ async def dispatch_tasks(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     Each task needs "prompt" and may set "lane_id", "channel", "file_paths", "model" (a model id or "auto"),
     "reasoning_effort" (auto, low, medium, high, xhigh, max, ultra, persistent) and
     "environment" (auto, local, cloud_computer, cloud_browser, pure_reasoning).
+    Choose chat_sync (silent by default, summary or full) to request visible Dot chat updates.
     Set is_leader=true to delegate to tracked workers and synthesize their results.
     Model and effort are requests: Dot applies them when the account supports them.
     Returns batch_id and created task_ids.
@@ -41,6 +42,7 @@ async def dispatch_tasks(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     payload_tasks = []
     for t in tasks:
         item = {
+            "chat_sync": t.get("chat_sync", "silent"),
             "is_leader": t.get("is_leader", False),
             "prompt": t["prompt"],
             "lane_id": t.get("lane_id"),
