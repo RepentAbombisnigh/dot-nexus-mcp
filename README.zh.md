@@ -2,6 +2,8 @@
 
 [English](README.md) | [한국어](README.ko.md) | **中文**
 
+在运行服务器的电脑上[打开任务面板](http://127.0.0.1:8765/)。
+
 **在自己的电脑上把最多 6 个任务同时交给 ChatGPT Dot，并在一处查看回答和文件。**
 
 你可以在本地网页面板中填写任务，也可以让 Claude Code、Cursor、Codex 等编程代理代为发送。Dot 通过 OpenAI Secure MCP Tunnel 接收任务，因此不需要 ngrok 或 Tailscale，也不用开放入站端口。
@@ -78,10 +80,26 @@ uv pip install -e .
 
 ### 2. 启动隧道
 
-1. 在 [Platform → Tunnels](https://platform.openai.com/settings/organization/tunnels) 创建隧道，关联到你的 ChatGPT 工作区，并复制 `tunnel_id`。
-2. 创建只有 **Tunnels: Read + Use** 权限的受限 [API 密钥](https://platform.openai.com/settings/organization/api-keys)，保存到本文件夹之外的文件中。
-3. 从[官方发布页](https://github.com/openai/tunnel-client/releases)安装 `tunnel-client`。
-4. 另开一个终端，复制示例配置，填入 `tunnel_id` 和密钥文件路径，然后运行：
+1. 检查[组织角色](https://platform.openai.com/settings/organization/people/roles)。创建隧道需要 Tunnels **Read + Manage**，运行及在 ChatGPT 中选择隧道需要 **Read + Use**。ChatGPT 工作区的插件创建权限另行管理。
+2. 在正确的组织中打开 [Tunnels](https://platform.openai.com/settings/organization/tunnels)，创建 `dot-nexus`，关联 ChatGPT 工作区，保存并复制 `tunnel_id`。
+3. 打开同一组织的 [API Keys](https://platform.openai.com/settings/organization/api-keys)，新建名为 `dot-nexus-runtime` 的密钥，选择 **Restricted**，仅允许 Tunnels **Read + Use**。如无此选项，请检查组织和角色。请勿使用管理员密钥。
+4. 将密钥单独一行以纯文本保存在个人目录下的 `.config/tunnel-client/runtime.key`，仅允许自己访问并确认扩展名。请勿将密钥放入聊天、代码库或 YAML。
+5. 在 Tunnels 页面下载适合系统的客户端，解压并将程序目录加入 PATH。在仓库内打开第二个终端。Windows 使用下方命令，仅修改示例副本中所示的部分，填入实际 ID 和密钥绝对路径。已有配置请跳过复制。保存后运行诊断，通过后保持最后一条命令运行。
+
+```yaml
+control_plane:
+  tunnel_id: tunnel_YOUR_ID
+  api_key: file:C:/Users/YOUR_USER/.config/tunnel-client/runtime.key
+```
+
+```powershell
+Copy-Item tunnel-client.yaml.example tunnel-client.yaml
+notepad.exe .\tunnel-client.yaml
+tunnel-client doctor --profile-file .\tunnel-client.yaml --explain
+tunnel-client run --profile-file .\tunnel-client.yaml
+```
+
+macOS/Linux 使用 `file:/Users/YOUR_USER/.config/tunnel-client/runtime.key` 或 `file:/home/YOUR_USER/.config/tunnel-client/runtime.key`。执行第一条命令后先编辑并保存副本。
 
 ```bash
 cp tunnel-client.yaml.example tunnel-client.yaml
@@ -95,6 +113,12 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 2. 在 **Connection** 中选择 **Tunnel**，再选择你的隧道。本服务器没有自己的登录功能，认证请选择无。
 3. 阅读并同意提示，然后点击 **Create as a plugin**。
 
+插件命名为 `dot-nexus-mcp`。找不到隧道时可输入 ID 并检查工作区关联和 Use 权限。创建后确认工具列表中有 `get_current_user`、`poll_tasks`、`register_worker` 和 `check_controls`。在能使用该插件的 Dot 会话中发送下方启动说明。
+
+打开[任务面板](http://127.0.0.1:8765/)创建组长、查看成员和发送指令。使用示例配置时可在[隧道状态](http://127.0.0.1:8080/ui)检查连接。`/dot/mcp` 是协议端点。自定义端口请使用返回的 `dashboard_url`，也可复制到服务器电脑的浏览器中。如果 Dot 未轮询，请重新发送第 4 步的说明。
+
+[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [tunnel-client](https://github.com/openai/tunnel-client) · [ChatGPT MCP](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+
 > [!TIP]
 > 表单要求填写命令、环境变量或透传变量？那是桌面应用添加本地 MCP 服务器的表单。请改用上面的网页。
 
@@ -102,7 +126,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 
 把下面这段话粘贴到 Dot 对话中，也可以使用面板里的复制按钮。
 
-> 请先用 get_current_user 确认 dot-nexus-mcp 连接，然后循环调用 poll_tasks(channel="default", wait_seconds=25) 接收任务。
+> 调用 dot-nexus-mcp 的 get_current_user，先将 dashboard_url 显示为“打开任务面板”链接，提示在运行服务器的电脑上打开。然后循环调用 poll_tasks(channel="default", wait_seconds=25)。
 >
 > - 遵循 orchestration 和 steering。调用 register_worker 注册每位成员，用返回的 task_id 汇报进度和结果。每步结束调用 check_controls(step_complete=true)，通过 report_progress 确认收到的 control_events。
 > - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。

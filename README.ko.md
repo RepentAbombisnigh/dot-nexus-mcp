@@ -2,6 +2,8 @@
 
 [English](README.md) | **한국어** | [中文](README.zh.md)
 
+[작업 대시보드 열기](http://127.0.0.1:8765/) · 서버를 실행한 컴퓨터에서 접속하세요.
+
 **내 컴퓨터에서 ChatGPT Dot에게 최대 6개 작업을 한꺼번에 맡기고, 답변과 파일을 한곳에서 받으세요.**
 
 로컬 웹 대시보드에 작업을 적거나, Claude Code·Cursor·Codex 같은 코딩 에이전트가 대신 보내게 할 수 있습니다. Dot은 OpenAI Secure MCP Tunnel로 작업을 받으므로 ngrok이나 Tailscale이 필요 없고, 외부에 포트를 열지 않아도 됩니다.
@@ -78,10 +80,26 @@ uv pip install -e .
 
 ### 2. 터널 켜기
 
-1. [Platform → Tunnels](https://platform.openai.com/settings/organization/tunnels)에서 터널을 만들어 사용할 ChatGPT 워크스페이스에 연결하고 `tunnel_id`를 복사합니다.
-2. **Tunnels: Read + Use** 권한만 있는 제한된 [API 키](https://platform.openai.com/settings/organization/api-keys)를 만들어 이 폴더 바깥에 파일로 저장합니다.
-3. [공식 릴리스](https://github.com/openai/tunnel-client/releases)에서 `tunnel-client`를 설치합니다.
-4. 터미널을 하나 더 열고 예시 설정을 복사해 `tunnel_id`와 키 파일 경로를 넣은 뒤 실행합니다.
+1. **권한 확인** — [Platform 조직 역할](https://platform.openai.com/settings/organization/people/roles)에서 터널 생성·수정에는 Tunnels **Read + Manage**, 실행과 ChatGPT 연결에는 **Read + Use**가 필요합니다. 직접 둘 다 하면 세 권한이 필요합니다. ChatGPT의 커스텀 MCP 생성 권한은 별도입니다.
+2. **터널 생성** — 올바른 조직에서 [Tunnels](https://platform.openai.com/settings/organization/tunnels)를 열고 새 터널에 `dot-nexus`라는 이름을 지정합니다. 사용할 ChatGPT 워크스페이스를 연결하고 저장한 뒤 `tunnel_id`를 복사하세요.
+3. **실행 키 발급** — 같은 조직의 [API Keys](https://platform.openai.com/settings/organization/api-keys)에서 새 비밀 키를 만들고 이름을 `dot-nexus-runtime`으로 지정합니다. 권한은 **Restricted**로 두고 Tunnels의 **Read + Use**만 허용하세요. 항목이 없으면 조직과 역할을 확인하세요. 관리자 키는 사용하지 마세요.
+4. **파일 저장** — 표시된 키 한 줄만 개인 폴더에 일반 텍스트로 저장합니다. 예를 들어 사용자 폴더 아래 `.config/tunnel-client/runtime.key`를 만듭니다. 파일은 본인만 읽을 수 있게 하고 실제 확장자를 확인하세요. 키를 채팅, 저장소, YAML 본문에 붙이지 마세요.
+5. **클라이언트 실행** — Tunnels 페이지에서 운영체제에 맞는 클라이언트를 내려받아 압축을 풀고 실행 파일 폴더를 PATH에 추가하세요. 두 번째 터미널에서 저장소로 이동합니다. 아래 YAML은 복사한 설정에서 교체할 부분입니다. 나머지 항목은 유지하고 `YOUR_USER`와 ID를 실제 값으로 바꾸세요. 기존 설정은 덮어쓰지 마세요. Windows에서는 메모장 저장 후 진단을 실행하고 성공하면 마지막 명령을 계속 켜 두세요.
+
+```yaml
+control_plane:
+  tunnel_id: tunnel_YOUR_ID
+  api_key: file:C:/Users/YOUR_USER/.config/tunnel-client/runtime.key
+```
+
+```powershell
+Copy-Item tunnel-client.yaml.example tunnel-client.yaml
+notepad.exe .\tunnel-client.yaml
+tunnel-client doctor --profile-file .\tunnel-client.yaml --explain
+tunnel-client run --profile-file .\tunnel-client.yaml
+```
+
+macOS/Linux는 키 경로를 `file:/Users/YOUR_USER/.config/tunnel-client/runtime.key` 또는 `file:/home/YOUR_USER/.config/tunnel-client/runtime.key`로 바꾸세요. 아래 첫 줄 실행 후 설정을 편집하고 저장하세요.
 
 ```bash
 cp tunnel-client.yaml.example tunnel-client.yaml
@@ -95,6 +113,18 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 2. **Connection**에서 **Tunnel**을 고르고 만든 터널을 선택합니다. 이 서버에는 자체 로그인이 없으니 인증은 없음으로 둡니다.
 3. 안내를 읽고 동의한 뒤 **Create as a plugin**을 누릅니다.
 
+**연결 확인** — 플러그인 이름은 `dot-nexus-mcp`로 지정하세요. 목록에 없으면 터널 ID 직접 입력을 시도하고 워크스페이스 연결과 Use 권한을 확인하세요. 생성 후 `get_current_user`, `poll_tasks`, `register_worker`, `check_controls`가 보여야 합니다. 플러그인을 사용할 수 있는 Dot 대화에서 아래 문장을 보내세요.
+
+| 어디로 가나요? | 용도 |
+| --- | --- |
+| [작업 대시보드](http://127.0.0.1:8765/) | 리더 만들기, 워커 확인, 추가 요청 전송 |
+| [터널 상태](http://127.0.0.1:8080/ui) | 예시 설정 기준으로 연결과 준비 상태 확인 |
+| `http://127.0.0.1:8765/dot/mcp` | 터널이 호출하는 MCP 주소. 작업 화면은 위의 대시보드입니다. |
+
+포트를 바꿨다면 `get_current_user`가 반환한 `dashboard_url`을 사용하세요. 링크가 열리지 않으면 서버 PC의 브라우저 주소창에 직접 붙여 넣으세요. 화면이 열려도 Dot이 대기하지 않으면 4단계 문장을 다시 보내세요.
+
+[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [tunnel-client](https://github.com/openai/tunnel-client) · [ChatGPT MCP](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+
 > [!TIP]
 > 명령어, 환경 변수, 패스스루를 입력하라고 나오나요? 그건 데스크톱 앱에서 로컬 MCP 서버를 추가하는 화면입니다. 위의 웹 페이지에서 추가하세요.
 
@@ -102,7 +132,7 @@ tunnel-client run --profile-file ./tunnel-client.yaml
 
 아래 문장을 Dot 대화창에 붙여넣으세요. 대시보드의 복사 버튼을 써도 됩니다.
 
-> dot-nexus-mcp 연결을 get_current_user로 확인하고, channel="default"로 poll_tasks(wait_seconds=25)를 반복 호출해 작업을 받아줘.
+> dot-nexus-mcp의 get_current_user를 호출해. 먼저 dashboard_url을 ‘작업 대시보드 열기’ 링크로 보여주고 서버를 실행한 컴퓨터에서 열라고 안내해. 그다음 channel="default"로 poll_tasks(wait_seconds=25)를 반복해.
 >
 > - orchestration과 steering을 따라. 워커마다 register_worker로 등록하고 반환된 task_id로 진행과 종료를 보고해. 단계마다 check_controls(step_complete=true)를 호출하고 모든 control_events를 바로 확인해서 report_progress로 알려줘.
 > - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.

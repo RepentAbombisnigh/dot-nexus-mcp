@@ -199,7 +199,7 @@ const T = {
   me:"나", dot:"Dot", progress:"진행 상황", asks:"Dot의 질문", final:"Dot의 답변", added:"추가 요청", answered:"내 답변", wasCancelled:"작업을 취소했습니다", wasTimeout:"Dot의 소식이 오래 없어 작업을 멈췄습니다. 새 작업으로 다시 보내보세요.",
   fileFrom:"Dot이 만든 파일", fileTo:"첨부한 파일", download:"내려받기", cancel:"작업 취소", cancelAsk:"이 작업을 취소할까요? Dot에게도 중단하라고 전달됩니다.",
   replyAsk:"Dot의 질문에 답하기", replyAdd:"Dot에게 추가로 요청하기", reply:"보내기", sent:"Dot에게 보냈습니다", fail:"처리하지 못했습니다: ", dark:"어두운 화면", light:"밝은 화면", langLabel:"언어", filterLabel:"작업 걸러 보기", listLabel:"작업 목록",
-  starter:`dot-nexus-mcp 연결을 get_current_user로 확인하고, channel="default"로 poll_tasks(wait_seconds=25)를 반복 호출해 작업을 받아줘.
+  starter:`dot-nexus-mcp의 get_current_user를 호출해. 먼저 dashboard_url을 ‘작업 대시보드 열기’ 링크로 보여주고 서버를 실행한 컴퓨터에서 열라고 안내해. 그다음 channel="default"로 poll_tasks(wait_seconds=25)를 반복해.
 - 리더는 orchestration에 따라 실제 워커를 만들 때마다 register_worker로 등록해. steering을 따르고 단계마다 check_controls(step_complete=true)를 호출해. 지시는 즉시 report_progress로 확인해 줘.
 - new_tasks가 여러 개면 각 작업의 model, reasoning_effort, environment에 맞춰 서브에이전트를 병렬로 실행해. auto는 네가 정하고, 쓸 수 없는 설정이면 가장 가까운 것으로 하고 알려줘.
 - report_progress와 reply_to_app에는 실제로 쓴 모델과 추론 정도를 used_model, used_effort로 적어줘. 모르면 추측하지 말고 비워둬.
@@ -219,7 +219,7 @@ const T = {
   me:"You", dot:"Dot", progress:"Progress", asks:"Question from Dot", final:"Answer from Dot", added:"Added request", answered:"Your answer", wasCancelled:"Task cancelled", wasTimeout:"Dot went quiet for too long, so this task was stopped. Send it again as a new task.",
   fileFrom:"File from Dot", fileTo:"Attached file", download:"Download", cancel:"Cancel task", cancelAsk:"Cancel this task? Dot will be told to stop.",
   replyAsk:"Answer Dot's question", replyAdd:"Add a request for Dot", reply:"Send", sent:"Sent to Dot", fail:"That did not work: ", dark:"Dark mode", light:"Light mode", langLabel:"Language", filterLabel:"Filter tasks", listLabel:"Tasks",
-  starter:`Check the dot-nexus-mcp connection with get_current_user, then keep calling poll_tasks(channel="default", wait_seconds=25) to receive tasks.
+  starter:`Call get_current_user on dot-nexus-mcp. First show dashboard_url as an “Open task dashboard” link for the computer running the server. Then keep calling poll_tasks(channel="default", wait_seconds=25).
 - Follow orchestration and steering. Register each spawned worker with register_worker. Call check_controls(step_complete=true) after each step and acknowledge instructions via report_progress.
 - When several new_tasks arrive, run subagents in parallel using each task's model, reasoning_effort and environment. For auto, choose yourself. If a setting is unavailable, use the closest one and tell me.
 - In report_progress and reply_to_app, give the model and effort actually used as used_model and used_effort. If you do not know, leave them out instead of guessing.
@@ -239,7 +239,7 @@ const T = {
   me:"我", dot:"Dot", progress:"进度", asks:"Dot 的提问", final:"Dot 的回答", added:"补充要求", answered:"我的回答", wasCancelled:"任务已取消", wasTimeout:"Dot 长时间没有消息，任务已停止。请作为新任务重新发送。",
   fileFrom:"Dot 生成的文件", fileTo:"已附加的文件", download:"下载", cancel:"取消任务", cancelAsk:"要取消这个任务吗？Dot 也会收到停止通知。",
   replyAsk:"回答 Dot 的提问", replyAdd:"向 Dot 补充要求", reply:"发送", sent:"已发送给 Dot", fail:"操作失败：", dark:"深色模式", light:"浅色模式", langLabel:"语言", filterLabel:"筛选任务", listLabel:"任务列表",
-  starter:`请先用 get_current_user 确认 dot-nexus-mcp 连接，然后循环调用 poll_tasks(channel="default", wait_seconds=25) 接收任务。
+  starter:`调用 dot-nexus-mcp 的 get_current_user，先将 dashboard_url 显示为“打开任务面板”链接，提示在运行服务器的电脑上打开。然后循环调用 poll_tasks(channel="default", wait_seconds=25)。
 - 遵循 orchestration 和 steering。用 register_worker 注册每位成员，每步结束调用 check_controls(step_complete=true)，用 report_progress 确认指令。
 - 收到多个 new_tasks 时，按各任务的 model、reasoning_effort、environment 并行运行子代理。auto 由你决定；如果某项设置不可用，请用最接近的并告诉我。
 - 在 report_progress 和 reply_to_app 中，用 used_model 和 used_effort 写明实际使用的模型和思考强度。不清楚时请留空，不要猜测。

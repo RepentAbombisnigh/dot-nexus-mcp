@@ -29,6 +29,8 @@ class TeamTests(unittest.TestCase):
             self.assertFalse(result["isError"], result)
             return json.loads(result["content"][0]["text"])
 
+        with patch.object(server, "PORT", 18765), patch.object(server, "HOST", "127.0.0.1"):
+            self.assertEqual(tool("get_current_user")["dashboard_url"], "http://127.0.0.1:18765/")
         c.post("/api/tasks/dispatch", json={"tasks": [
             {"prompt": "research", "is_leader": True, "reasoning_effort": "persistent"}]}).raise_for_status()
         leader = tool("poll_tasks", wait_seconds=0)["new_tasks"][0]

@@ -150,7 +150,7 @@ DOT_MCP_TOOLS = [
     },
     {
         "name": "get_current_user",
-        "description": "Check tunnel connection health and local dot-nexus-mcp bridge status.",
+        "description": "Check the bridge. Show the returned dashboard_url to the user before polling.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -305,7 +305,10 @@ def _controls(task_id: str, include_queue: bool = False, *, heartbeat: bool = Fa
 
 async def _handle_dot_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "get_current_user":
+        print(f"Dot MCP connected | Dashboard: {dashboard_url()}", flush=True)
         return {
+            "dashboard_url": dashboard_url(),
+            "next_step": "Show the user this dashboard link for the computer running Dot Nexus before polling.",
             "status": "connected",
             "bridge": "dot-nexus-mcp",
             "version": VERSION,
@@ -747,8 +750,15 @@ async def api_sse_events():
     return StreamingResponse(stream(), media_type="text/event-stream")
 
 
+def dashboard_url() -> str:
+    host = "127.0.0.1" if HOST == "0.0.0.0" else HOST
+    if ":" in host:
+        host = "[::1]" if host == "::" else f"[{host}]"
+    return f"http://{host}:{PORT}/"
+
+
 def main() -> None:
-    print(f"Dashboard: http://{HOST}:{PORT}/", flush=True)
+    print(f"Dashboard: {dashboard_url()}", flush=True)
     # Open dashboards hold an SSE stream, so cap how long Ctrl+C waits for them.
     uvicorn.run(app, host=HOST, port=PORT, timeout_graceful_shutdown=2)
 
